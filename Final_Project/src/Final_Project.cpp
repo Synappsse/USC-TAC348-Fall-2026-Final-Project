@@ -273,7 +273,8 @@ Purpose: Unlocks user accounts if an admin sends the unlock request
 // Read the user selected in the Blynk app
 BLYNK_WRITE(V0) {
     int choice = param.asInt();
-
+    
+    //Find the specified user in the database and set them as the selected user for admin actions
     if (choice >= 0 && choice < NUM_USERS) {
         selectedUser = choice;
 
@@ -386,7 +387,7 @@ void loop() {
     //starts communication with the Blynk app
     Blynk.run();
 
-    // Read the magnetic cabinet switch
+    // Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
     int cabinetReading = digitalRead(CABINET_SWITCH_PIN);
 
     if (cabinetReading != lastCabinetReading) {
@@ -400,7 +401,6 @@ void loop() {
             cabinetState = cabinetReading;
 
             if (checkoutConfirmed) {
-
                 if (cabinetState == HIGH) {
                     cabinetWasOpened = true;
                     Serial.println("CABINET OPENED");
@@ -446,8 +446,7 @@ void loop() {
         showMessage("PLEASE", "CLOSE", "CABINET");
     }
 
-
-    // Check all three equipment buttons
+    // Check all three equipment buttons + button latch for debounce
     for (int i = 0; i < 3; i++) {
         int reading = digitalRead(BUTTON_PINS[i]);
         if (reading != lastButtonReading[i]) {
@@ -514,7 +513,7 @@ void loop() {
         scanId += String(mfrc522.uid.uidByte[i], HEX);
     }
    
-    //Clean up card ID text and present output based on current database
+    //Clean up card ID text and present output based on current database for admin
     scanId.toUpperCase(); 
     Serial.println("**************************");
     Serial.print("Scanned UID: ");
@@ -523,30 +522,36 @@ void loop() {
 
     //begin search for user connected to the RFID card
     bool userFound = false;
+    
     for (int i = 0; i < NUM_USERS; i++) {
         if (scanId == users[i].rfidUID) { //attempts to find RFIDS tag info in the database
             userFound = true;
             
-            // If this user is already logged in, log them out and prevent wasting time
+            //If this user is already logged in, log them out
+            //If they have checked out an item, they must close the cabinet before logging out
             if (activeBorrower == i) {
-
-                if (checkoutConfirmed) {
+                if (checkoutConfirmed && cabinetState == HIGH) {
                     Serial.println("Close the cabinet before logging out.");
 
                     showMessage("CLOSE", "CABINET", "FIRST");
                     break;
                 }
-
-                Serial.print("Goodbye!");
-                activeBorrower = -1;
-                selectedObject = -1;
-                checkoutConfirmed = false;
-
-                showMessage("Goodbye!", "", "");
-                delay(3000);//wait 3 seconds to confirm user logout then return to main page. Do not allow any other commands during this time
                 
-                showMessage("IT LOANS", "SCAN CARD", "");
-                break;
+                else if ( (!checkoutConfirmed) || (checkoutConfirmed && cabinetState == LOW) ) { //If the user has not checked out an item, or if they have and the cabinet is closed, log them out
+                    Serial.print("Goodbye!");
+                    
+                    //Return to initial state for checkout system
+                    activeBorrower = -1;
+                    selectedObject = -1;
+                    checkoutConfirmed = false;
+
+                    showMessage("Goodbye!", "", "");
+                    delay(3000);//wait 3 seconds to confirm user logout then return to main page. DO NOT allow any other commands during this time
+                    
+                    showMessage("IT LOANS", "SCAN CARD", "");
+                    break;
+                }
+                
             }
 
             if (activeBorrower != -1) { //If we are logged in as user x, but user y scans in... (-1 is the flag for NO CURRENT active user)
@@ -566,8 +571,8 @@ void loop() {
             Serial.print("Late Returns: ");
             Serial.println(users[i].lateCOUNT);
 
-            // Check current account restrictions
-            //relay whether user can use an item or not
+            //Check if the user is CURRENTLY flagged for a late return. If so, deny access and prompt them to speak to an admin
+            //deprecated method of checking late returns, will be updated
             if (users[i].isLATE) {
                 Serial.println("ACCOUNT RESTRICTED");
                 Serial.println("ACCESS DENIED");
@@ -576,12 +581,12 @@ void loop() {
                 showMessage(users[i].userID, "USER", "LATE!        Return your item!"); // extra space is workaround for small display screen
             }
            
-            else {
+            else {//If no errors or outstanding late issues, allow the user to log in and proceed with checkout
+
                 Serial.println("ACCOUNT ACTIVE");
                 Serial.println("ACCESS GRANTED");
 
-                // Log in the authenticated user
-                                
+                // Log in and prepare for the authenticated user            
                 activeBorrower = i;
                 selectedObject = -1;
                 checkoutConfirmed = false;
@@ -596,10 +601,11 @@ void loop() {
                 showCheckoutMenu();
             }
 
-            // Check repeated late returns
-            if (users[i].lateCOUNT >= 3 && users[i].isLATE) { // this needs to be updated later for the override feature
+            // Check repeated late returns and "bad" users
+            if (users[i].lateCOUNT >= 3 && users[i].isLATE) { 
                 Serial.println("USER FLAGGED");
-                Serial.println("Please speak to your admin!"); //This will prompt user to request an override from admin. Admin will do this via Blynk
+                Serial.println("Please speak to your admin!"); 
+                showMessage("SPEAK TO", "ADMIN", "DENIED");//This will prompt user to request an override from admin. Admin will do this via Blynk
             }
             break;
         }
@@ -611,7 +617,8 @@ void loop() {
         Serial.println("ACCESS DENIED");
 
         playAccessDenied();
-        showMessage("UNKNOWN", "CARD", "DENIED");
+        showMessage("ERROR", "UNKNOWN CARD", "DENIED");
     }
-    mfrc522.PICC_HaltA();
+
+    mfrc522.PICC_HaltA();//end the current card reading to prep for next user
 }
