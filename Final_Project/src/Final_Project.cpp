@@ -9,14 +9,12 @@ SYSTEM_THREAD(ENABLED);
 #define BLYNK_TEMPLATE_NAME "Final Project"
 #define BLYNK_AUTH_TOKEN "U406i38WWsQGzZvp4W4_z7iiS3mOXgHH"
 
-#define ARDUINOJSON_ENABLE_ARDUINO_STRING 1
-
 //Bring in the libraries for the OLED, Blynk, and RFID scanner
+#define ARDUINOJSON_ENABLE_ARDUINO_STRING 1
 #include <ArduinoJson.h>
 #include <blynk.h>
 #include <MFRC522.h>
 #include <SparkFunMicroOLED.h>
-
 
 //***********************************************************************************************************/
 // Pin and variable setup for the project. 
@@ -121,16 +119,14 @@ User users[] = {
 };
 
 const int NUM_USERS = sizeof(users) / sizeof(users[0]);//keeps track of user amount in database
-int selectedUser = -1; // keeps track of which user is currently being viewed (before authorization). set to -1 to prevent incorrect selection
-int activeBorrower = -1; //keeps track of which user is actively attempting to borrow (after authentication)
+int selectedUser = -1; // keeps track of which user is currently being viewed by admin. set to -1 to prevent incorrect selection
+int activeBorrower = -1; //keeps track of which user is actively attempting to borrow 
 bool userRequestSent = false; //starting flag for user database request
 bool accountsLoaded = false; //starting flag to check on status and validity of database transfer
 
 //Attempt to retrieve up to date account on users from Losant
-
 void onUserLookup(const char *event, const char *data) {
-    //if we don't recieve anything, do nothing
-    if (data == NULL) {
+    if (data == NULL) {//if we don't recieve anything, do nothing
         return;
     }
 
@@ -151,6 +147,7 @@ void onUserLookup(const char *event, const char *data) {
     int savedCount[NUM_USERS] = {};
 
     // Check that the record contains valid fields
+    //Ignore anything that is not 100% valid and complete
     for (JsonObject record : records) {
         if (!record["userID"].is<const char*>() ||
             !record["isLATE"].is<bool>() ||
@@ -174,7 +171,7 @@ void onUserLookup(const char *event, const char *data) {
     // Only update if the correct, full database is given
     for (int i = 0; i < NUM_USERS; i++) {
         if (!found[i]) {
-            Serial.println("Incomplete user records from Losant!");
+            Serial.println("Losant DB is Broken!");
             return;
         }
     }
@@ -182,7 +179,7 @@ void onUserLookup(const char *event, const char *data) {
     // Update the Photon's local info
     for (int i = 0; i < NUM_USERS; i++) {
 
-        users[i].isLATE = savedLate[i];
+        users[i].isLATE = savedLate[i];//update late status for each user
         users[i].lateCOUNT = savedCount[i];
 
         Serial.print("Loaded: ");
@@ -196,7 +193,6 @@ void onUserLookup(const char *event, const char *data) {
     accountsLoaded = true;
     Serial.println("ALL USER ACCOUNTS SYNCHRONIZED!");
 }
-
 
 /****************************************************************************
 Item: Show message on OLED
@@ -215,43 +211,48 @@ void showMessage(String line1, String line2, String line3) {
     oled.display();
 }
 
-//Displays the checkout menu for users to select from
+
+/****************************************************************************
+Item: Checkout menu
+Purpose: Displays the checkout menu for users to select their desired item
+****************************************************************************/
 void showCheckoutMenu() {
-    showMessage("1 RED", "2 GREEN", "3 BLUE");
+    showMessage("Charger: RED", "Library Card: GREEN", "Duck: BLUE");
 }
 
 //Setup for object selection
 void handleObjectButton(int item) {
 
-    // Must have a valid logged-in borrower
+    // Check for an active and valid user
     if (!accountsLoaded || activeBorrower == -1) {
         Serial.println("Scan your RFID card first!");
         return;
     }
 
+    //Check to see if a user has already checked out
     if (checkoutConfirmed) {
         Serial.println("Selection already confirmed.");
         return;
     }
 
-    // Same button pressed twice
+    // If the user confirms their selection (presses same button twice), proceed with checkout
     if (selectedObject == item) {
-        checkoutConfirmed = true;
+        checkoutConfirmed = true;//set the user's selection to confirmed, to prevent double booking
 
-        // Begin monitoring the cabinet
-        checkoutStartedAt = millis();
+        // Begin monitoring the cabinet. This is to ensure the user closes the cabinet after taking their item
+        checkoutStartedAt = millis();//setup a timer to monitor how long the cabinet has been open for. If it exceeds 10 seconds, a warning will sound
         cabinetWasOpened = (cabinetState == HIGH);
         cabinetWarningOn = false;
 
         Serial.print("Checkout selected: Object ");
         Serial.println(item + 1);
-
         Serial.println("Take your item and close the cabinet.");
 
-        showMessage("TAKE ITEM", "CLOSE", "DRAWER");
+        showMessage("TAKE ITEM", "CLOSE", "CABINET");
     }
     else {
-        // First press or different button selected
+        //If the user has not confirmed their selection, set the selected object and display it on the OLED
+        //OR if the user pressed button x first, then pressed button y, the system will update the selection to the new item
         selectedObject = item;
 
         Serial.print("Selected Object ");
@@ -367,8 +368,7 @@ void setup() {
     showMessage("IT LOANS", "SCAN CARD", "");
 
     // Connect to Blynk for admin controls
-    // Connect to Blynk for admin controls
-    delay(5000);
+    delay(5000); //We are using delay to prevent ANY action/commands being taken during any important processes
 
     //subsrcibe to any updates for user accounts
     Particle.subscribe("hook-response/it_users_request", onUserLookup);
@@ -543,7 +543,7 @@ void loop() {
                 checkoutConfirmed = false;
 
                 showMessage("Goodbye!", "", "");
-                delay(3000);//wait 3 seconds to confirm user logout then return to main page
+                delay(3000);//wait 3 seconds to confirm user logout then return to main page. Do not allow any other commands during this time
                 
                 showMessage("IT LOANS", "SCAN CARD", "");
                 break;
@@ -591,11 +591,10 @@ void loop() {
                 
                 playAccessGranted();
                 showMessage(users[i].userID, "ACCESS", "GRANTED");
-                delay(3000);
+                delay(3000); //Confirm user status, and then prepare menu
 
                 showCheckoutMenu();
             }
-
 
             // Check repeated late returns
             if (users[i].lateCOUNT >= 3 && users[i].isLATE) { // this needs to be updated later for the override feature
