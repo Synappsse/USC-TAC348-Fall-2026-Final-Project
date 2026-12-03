@@ -31,6 +31,7 @@ const int RST_PIN = A1;
 //**********************/
 const int BUTTON_PINS[3] = {D2, D3, D4};
 const char* BUTTON_COLORS[3] = {"RED", "GREEN", "BLUE"};
+const char* ITEM_IDS[3] = {"CHG001", "GLU001", "APN001"};
 
 int selectedObject = -1; //Denotes the object currently chosen for checkout 
 bool checkoutConfirmed = false; //Flag to proceed with checkout after user confirms their selection
@@ -70,6 +71,18 @@ int lastCabinetReading = HIGH;
 
 unsigned long lastCabinetChange = 0;
 const unsigned long CABINET_DEBOUNCE = 50;
+
+int itemStatus = 0;
+// 0 = not checked
+// 1 = checking Losant
+// 2 = available
+// 3 = unavailable
+
+unsigned long itemCheckStartedAt = 0;
+
+void showMessage(String line1, String line2, String line3);
+void playAccessDenied();
+
 
 //**********************/
 //Setup for OLED
@@ -194,6 +207,51 @@ void onUserLookup(const char *event, const char *data) {
     Serial.println("ALL USER ACCOUNTS SYNCHRONIZED!");
 }
 
+
+void onItemCheck(const char *event, const char *data) {
+
+    // Ignore responses after logout or cancellation
+    if (itemStatus != 1 || activeBorrower == -1 ||
+        selectedObject == -1) {
+        return;
+    }
+
+    StaticJsonDocument<1024> doc;
+
+    if (data == NULL || deserializeJson(doc, data) ||
+        !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) {
+
+        itemStatus = 0;
+        playAccessDenied();
+        showMessage("LOOKUP", "FAILED", "TRY AGAIN");
+        return;
+    }
+
+    JsonObject record = doc[0];
+
+    // Make sure Losant returned the selected item
+    if (!record["itemID"].is<const char*>() ||
+        String(record["itemID"].as<const char*>()) != ITEM_IDS[selectedObject] ||
+        !record["isAVAILABLE"].is<bool>()) {
+
+        itemStatus = 0;
+        playAccessDenied();
+        showMessage("LOOKUP", "FAILED", "TRY AGAIN");
+        return;
+    }
+
+    if (record["isAVAILABLE"].as<bool>()) {
+        itemStatus = 2;
+        showMessage("ITEM READY", "PRESS AGAIN", "TO BORROW");
+    }
+    else {
+        itemStatus = 3;
+        playAccessDenied();
+        showMessage("ITEM OUT", "TRY LATER", "COLOR");
+    }
+}
+
+
 /****************************************************************************
 Item: Show message on OLED
 Purpose: Takes inputs for OLED and prints them out. Helps display user 
@@ -217,52 +275,47 @@ Item: Checkout menu
 Purpose: Displays the checkout menu for users to select their desired item
 ****************************************************************************/
 void showCheckoutMenu() {
-    showMessage("Charger: RED", "Library Card: GREEN", "Duck: BLUE");
+    showMessage("R:CHARGER", "G:GLUE", "B:PEN");
 }
 
-//Setup for object selection
 void handleObjectButton(int item) {
 
-    // Check for an active and valid user
-    if (!accountsLoaded || activeBorrower == -1) {
-        Serial.println("Scan your RFID card first!");
+    if (!accountsLoaded || activeBorrower == -1 ||
+        checkoutConfirmed) {
         return;
     }
 
-    //Check to see if a user has already checked out
-    if (checkoutConfirmed) {
-        Serial.println("Selection already confirmed.");
+    // Wait for Losant to respond
+    if (itemStatus == 1) {
         return;
     }
 
-    // If the user confirms their selection (presses same button twice), proceed with checkout
-    if (selectedObject == item) {
-        checkoutConfirmed = true;//set the user's selection to confirmed, to prevent double booking
+    // Second press: only confirm an available item
+    if (selectedObject == item && itemStatus == 2) {
 
-        // Begin monitoring the cabinet. This is to ensure the user closes the cabinet after taking their item
-        checkoutStartedAt = millis();//setup a timer to monitor how long the cabinet has been open for. If it exceeds 10 seconds, a warning will sound
+        checkoutConfirmed = true;
+        checkoutStartedAt = millis();
         cabinetWasOpened = (cabinetState == HIGH);
         cabinetWarningOn = false;
 
-        Serial.print("Checkout selected: Object ");
-        Serial.println(item + 1);
-        Serial.println("Take your item and close the cabinet.");
-
         showMessage("TAKE ITEM", "CLOSE", "CABINET");
     }
+
     else {
-        //If the user has not confirmed their selection, set the selected object and display it on the OLED
-        //OR if the user pressed button x first, then pressed button y, the system will update the selection to the new item
+        // First press: check the selected item in Losant
         selectedObject = item;
+        itemStatus = 1;
+        itemCheckStartedAt = millis();
 
-        Serial.print("Selected Object ");
-        Serial.println(item + 1);
+        showMessage("CHECKING", "ITEM", "WAIT...");
 
-        showMessage(
-            "OBJ" + String(item + 1) + " " + BUTTON_COLORS[item],
-            "LOAN TBD",
-            "SAME=YES"
-        );
+        if (!Particle.connected() ||
+            !Particle.publish("it_item_check", ITEM_IDS[item])) {
+
+            itemStatus = 0;
+            playAccessDenied();
+            showMessage("CLOUD", "OFFLINE", "RETRY");
+        }
     }
 }
 
@@ -285,7 +338,6 @@ BLYNK_WRITE(V0) {
 
 //read the selected user and check to see if the restriction can be cleared
 BLYNK_WRITE(V1) {
-
     if (!accountsLoaded) {
       Serial.println("Cannot clear restriction: accounts not loaded.");
       return;
@@ -373,6 +425,7 @@ void setup() {
 
     //subsrcibe to any updates for user accounts
     Particle.subscribe("hook-response/it_users_request", onUserLookup);
+    Particle.subscribe("hook-response/it_item_check", onItemCheck);
 
     Serial.println("Connecting to Blynk...");
     Blynk.begin(BLYNK_AUTH_TOKEN);
@@ -387,6 +440,13 @@ void loop() {
     //starts communication with the Blynk app
     Blynk.run();
 
+    if (itemStatus == 1 &&
+        millis() - itemCheckStartedAt > 15000) {
+
+        itemStatus = 0;
+        playAccessDenied();
+        showMessage("LOOKUP", "TIMEOUT", "TRY AGAIN");
+    }
     // Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
     int cabinetReading = digitalRead(CABINET_SWITCH_PIN);
 
@@ -421,6 +481,7 @@ void loop() {
 
                     checkoutConfirmed = false;
                     selectedObject = -1;
+                    itemStatus = 0;
                     cabinetWasOpened = false;
 
                     showMessage("CABINET", "CLOSED", "TEST ONLY");
@@ -544,6 +605,7 @@ void loop() {
                     activeBorrower = -1;
                     selectedObject = -1;
                     checkoutConfirmed = false;
+                    itemStatus = 0;
 
                     showMessage("Goodbye!", "", "");
                     delay(3000);//wait 3 seconds to confirm user logout then return to main page. DO NOT allow any other commands during this time
@@ -590,6 +652,7 @@ void loop() {
                 activeBorrower = i;
                 selectedObject = -1;
                 checkoutConfirmed = false;
+                itemStatus = 0;
 
                 Serial.print("User logged in: ");
                 Serial.println(users[activeBorrower].userID);
