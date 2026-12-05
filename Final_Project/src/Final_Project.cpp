@@ -80,8 +80,16 @@ int itemStatus = 0;
 
 unsigned long itemCheckStartedAt = 0;
 
+// Setup for checkout database synchronization
+bool checkoutUpdatePending = false;
+bool checkoutUpdateFailed = false;
+
+unsigned long checkoutUpdateStartedAt = 0;
+const unsigned long CHECKOUT_UPDATE_TIMEOUT = 15000;
+
 void showMessage(String line1, String line2, String line3);
 void playAccessDenied();
+void playAccessGranted();
 
 
 //**********************/
@@ -207,7 +215,6 @@ void onUserLookup(const char *event, const char *data) {
     Serial.println("ALL USER ACCOUNTS SYNCHRONIZED!");
 }
 
-
 void onItemCheck(const char *event, const char *data) {
 
     // Ignore responses after logout or cancellation
@@ -242,7 +249,7 @@ void onItemCheck(const char *event, const char *data) {
 
     if (record["isAVAILABLE"].as<bool>()) {
         itemStatus = 2;
-        showMessage("ITEM READY", "PRESS AGAIN", "TO BORROW");
+        showMessage("ITEM READY", "PRESS AGN", "TO BORROW");
     }
     else {
         itemStatus = 3;
@@ -251,7 +258,109 @@ void onItemCheck(const char *event, const char *data) {
     }
 }
 
+/****************************************************************************
+Item: Publish Checkout
+Purpose: Sends the selected item and active borrower to Losant to record
+a successful equipment checkout.
+****************************************************************************/
+void publishCheckout() {
 
+    // Verify that a valid user and item are selected
+    if (activeBorrower == -1 ||
+        selectedObject == -1 ||
+        checkoutUpdatePending ||
+        checkoutUpdateFailed) {
+
+        return;
+    }
+
+    // Prepare the JSON data for Losant
+    StaticJsonDocument<256> doc;
+
+    doc["itemID"] = ITEM_IDS[selectedObject];
+    doc["userID"] = users[activeBorrower].userID;
+
+    String payload;
+    serializeJson(doc, payload);
+
+    // Prepare to receive a response from Losant
+    checkoutUpdatePending = true;
+    checkoutUpdateStartedAt = millis();
+
+    Serial.println("Sending checkout to Losant...");
+    Serial.println(payload);
+
+    showMessage("SAVING", "CHECKOUT", "WAIT...");
+
+    // Publish our checkout information
+    if (!Particle.connected() ||
+        !Particle.publish("it_checkout_item", payload)) {
+
+        checkoutUpdatePending = false;
+        checkoutUpdateFailed = true;
+
+        Serial.println("Checkout publish failed!");
+
+        playAccessDenied();
+
+        showMessage("CLOUD", "ERROR", "SEE ADMIN");
+    }
+}
+
+/****************************************************************************
+Item: Checkout Response
+Purpose: Confirms that Losant successfully updated the equipment database.
+****************************************************************************/
+void onCheckoutUpdate(const char *event, const char *data) {
+
+    // Ignore responses if no checkout is pending
+    if (!checkoutUpdatePending) {
+        return;
+    }
+
+    Serial.print("Checkout response: ");
+    Serial.println(data ? data : "NULL");
+
+    JsonDocument doc;
+
+    // Verify that Losant successfully updated our database
+    if (data == NULL ||
+        deserializeJson(doc, data) ||
+        !doc["success"].is<bool>() ||
+        !doc["success"].as<bool>()) {
+
+        checkoutUpdatePending = false;
+        checkoutUpdateFailed = true;
+
+        Serial.println("Checkout update failed!");
+
+        playAccessDenied();
+        showMessage("CHECKOUT", "FAILED", "SEE ADMIN");
+
+        return;
+    }
+
+    Serial.println("CHECKOUT SUCCESSFUL!");
+
+    Serial.print("Item: ");
+    Serial.println(ITEM_IDS[selectedObject]);
+
+    Serial.print("Borrower: ");
+    Serial.println(users[activeBorrower].userID);
+
+    // Reset checkout variables
+    checkoutUpdatePending = false;
+    checkoutUpdateFailed = false;
+    checkoutConfirmed = false;
+
+    selectedObject = -1;
+    itemStatus = 0;
+    cabinetWasOpened = false;
+
+    playAccessGranted();
+
+    showMessage("CHECKOUT", "COMPLETE", "SCAN OUT");
+}
 /****************************************************************************
 Item: Show message on OLED
 Purpose: Takes inputs for OLED and prints them out. Helps display user 
@@ -426,7 +535,8 @@ void setup() {
     //subsrcibe to any updates for user accounts
     Particle.subscribe("hook-response/it_users_request", onUserLookup);
     Particle.subscribe("hook-response/it_item_check", onItemCheck);
-
+    Particle.subscribe(System.deviceID() + "/hook-response/it_checkout_item/",onCheckoutUpdate);
+    
     Serial.println("Connecting to Blynk...");
     Blynk.begin(BLYNK_AUTH_TOKEN);
     Serial.println("Blynk connection finished!");
@@ -439,6 +549,20 @@ Purpose: Keeps the system running once setup is complete.
 void loop() {
     //starts communication with the Blynk app
     Blynk.run();
+
+    // Check whether Losant responded in time
+    if (checkoutUpdatePending &&
+        millis() - checkoutUpdateStartedAt >=
+        CHECKOUT_UPDATE_TIMEOUT) {
+
+        checkoutUpdatePending = false;
+        checkoutUpdateFailed = true;
+
+        Serial.println("Checkout update timed out!");
+
+        playAccessDenied();
+        showMessage("CLOUD", "TIMEOUT", "SEE ADMIN");
+    }
 
     if (itemStatus == 1 &&
         millis() - itemCheckStartedAt > 15000) {
@@ -476,15 +600,12 @@ void loop() {
                         cabinetWarningOn = false;
                     }
 
-                    Serial.println("Cabinet test complete!");
-                    Serial.println("No checkout recorded yet.");
+                    // Temporarily assume item removal after
+                    // the cabinet is opened and closed.
 
-                    checkoutConfirmed = false;
-                    selectedObject = -1;
-                    itemStatus = 0;
-                    cabinetWasOpened = false;
-
-                    showMessage("CABINET", "CLOSED", "TEST ONLY");
+                    if (!checkoutUpdatePending && !checkoutUpdateFailed) {
+                        publishCheckout();
+                    }
                 }
             }
         }
@@ -591,6 +712,7 @@ void loop() {
             //If this user is already logged in, log them out
             //If they have checked out an item, they must close the cabinet before logging out
             if (activeBorrower == i) {
+
                 if (checkoutConfirmed && cabinetState == HIGH) {
                     Serial.println("Close the cabinet before logging out.");
 
