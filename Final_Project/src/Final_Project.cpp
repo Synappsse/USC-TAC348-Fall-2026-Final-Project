@@ -1,10 +1,18 @@
+
+//***********************************************************************************************************/
+//
+//
+//Section 1: Initialization, Defenitions, and Include Statements
+//
+//
+//***********************************************************************************************************/
 #include "Particle.h"
 SYSTEM_MODE(AUTOMATIC);
 SYSTEM_THREAD(ENABLED);
 
-//********************************************************************************************************** */
+//***********************************************************************************************************/
 // Blynk configuration, if you copy this project please use your own Blynk template ID, name, and auth token
-//********************************************************************************************************** */
+//***********************************************************************************************************/
 #define BLYNK_TEMPLATE_ID "TMPL2OdTyJHF-"
 #define BLYNK_TEMPLATE_NAME "Final Project"
 #define BLYNK_AUTH_TOKEN "U406i38WWsQGzZvp4W4_z7iiS3mOXgHH"
@@ -17,20 +25,23 @@ SYSTEM_THREAD(ENABLED);
 #include <SparkFunMicroOLED.h>
 
 //***********************************************************************************************************/
-// Pin and variable setup for the project. 
+//
+//
+//Section 2:  Pin and Variable Setup
+//
+//
 //***********************************************************************************************************/
 
 //**********************/
 //Setup for RFID scanner
 //**********************/
 const int SS_PIN = A0;
-const int RST_PIN = A1;
+const int RST_PIN = A5;
 
 //**********************/
 //Setup for buttons
 //**********************/
 const int BUTTON_PINS[3] = {D2, D3, D4};
-const char* BUTTON_COLORS[3] = {"RED", "GREEN", "BLUE"};
 const char* ITEM_IDS[3] = {"CHG001", "GLU001", "APN001"};
 
 int selectedObject = -1; //Denotes the object currently chosen for checkout 
@@ -48,37 +59,36 @@ const unsigned long BUTTON_DEBOUNCE = 40;
 //**********************/
 const int SPEAKER_PIN = A2;
 
-//**********************/
-//Setup for return sensor
-//**********************/
+//*******************************************/
+//Setup for return sensor and cabinet status
+//*******************************************/
 const int RETURN_BEAM_PIN = D6;
+
 int lastBeamState = HIGH; // "Latch" for the last state of the return sensor
 bool beamWasBroken = false;//Flag to verify the current state of the return
 
-//**********************/
-//Setup for cabinet status
-//**********************/
 const int CABINET_SWITCH_PIN = D5;
 
 const unsigned long CABINET_WARNING_TIME = 10000; //This is the ms time before our system warns the user to close the cabinet after checkout confirmation
 unsigned long checkoutStartedAt = 0;
-bool cabinetWasOpened = false;  
-bool cabinetWarningOn = false;
+bool cabinetWasOpened = false; // Tracks whether the cabinet has been opened
+bool cabinetWarningOn = false; // True while the warning sound is active
 
 // Debounce the magnetic switch
 int cabinetState = HIGH;
 int lastCabinetReading = HIGH;
 
 unsigned long lastCabinetChange = 0;
-const unsigned long CABINET_DEBOUNCE = 50;
+const unsigned long CABINET_DEBOUNCE = 300;
 
+//Status is used to track the current state of the item being checked out. It is used to determine whether the item is available, unavailable, or still being checked in Losant
 int itemStatus = 0;
 // 0 = not checked
 // 1 = checking Losant
 // 2 = available
 // 3 = unavailable
 
-unsigned long itemCheckStartedAt = 0;
+unsigned long itemCheckStartedAt = 0; //variable to keep track of how long we have been checking item status
 
 // Setup for checkout database synchronization
 bool checkoutUpdatePending = false;
@@ -87,20 +97,54 @@ bool checkoutUpdateFailed = false;
 unsigned long checkoutUpdateStartedAt = 0;
 const unsigned long CHECKOUT_UPDATE_TIMEOUT = 15000;
 
+//basic calls to later functions to keep code functioning
 void showMessage(String line1, String line2, String line3);
 void playAccessDenied();
 void playAccessGranted();
+void showCheckoutMenu();
 
+//******************************************/
+// Setup for loan timers and return modes
+//******************************************/
+
+const unsigned long LOAN_DURATION = 30000; // 30 seconds
+
+// Each item has its own loan timer and borrower
+bool loanActive[3] = {false, false, false};
+unsigned long loanStartedAt[3] = {0, 0, 0};
+int loanBorrower[3] = {-1, -1, -1}; // -1 means no borrower
+
+// Prevent a user from receiving multiple penalties for the same loan
+bool lateRecorded[3] = {false, false, false};
+
+//Our device often needs to know what mode it is currently in. This variable keeps track of that
+int sessionMode = 0;
+// 0 = No mode selected
+// 1 = Checking active loans
+// 2 = Checkout mode
+// 3 = Return mode
+// 4 = Transaction complete
+// 5 = Saving return to Losant
+// 6 = Return failed, see admin
+
+
+int returnItem = -1; // -1 means no item is expected for return
+
+// Active loan lookup timer
+unsigned long loanLookupStartedAt = 0;
+const unsigned long LOAN_LOOKUP_TIMEOUT = 15000; // 15 seconds
+
+// Return database synchronization
+bool returnUpdatePending = false; // Waiting for confirmation from Losant
+unsigned long returnUpdateStartedAt = 0;
+const unsigned long RETURN_UPDATE_TIMEOUT = 15000; // 15 seconds
 
 //**********************/
-//Setup for OLED
+//Setup for OLED and RFID 
 //**********************/
 #define PIN_RESET D9
 #define DC_JUMPER 1
 
-//*****************************/
-//Setup for OLED and RFID pins
-//*****************************/
 MFRC522 mfrc522(SS_PIN, RST_PIN);
 MicroOLED oled(MODE_I2C, PIN_RESET, DC_JUMPER);
 
@@ -145,31 +189,46 @@ int activeBorrower = -1; //keeps track of which user is actively attempting to b
 bool userRequestSent = false; //starting flag for user database request
 bool accountsLoaded = false; //starting flag to check on status and validity of database transfer
 
-//Attempt to retrieve up to date account on users from Losant
+
+//***********************************************************************************************************/
+//
+//
+//Section 3:  Functions
+//
+//
+//***********************************************************************************************************/
+
+/****************************************************************************
+Item: User Lookup
+Purpose: Retrieves the latest user information from Losant and updates
+the local user database on the P2 during startup.
+****************************************************************************/
 void onUserLookup(const char *event, const char *data) {
-    if (data == NULL) {//if we don't recieve anything, do nothing
+    // Do nothing if no data is received
+    if (data == NULL) {
         return;
     }
 
-    // Parse the JSON and manage any errors
+    // Convert the Losant response from JSON into readable data
     StaticJsonDocument<1024> doc;
     DeserializationError error = deserializeJson(doc, data);
+
     if (error) {
-        Serial.println("Error parsing Losant JSON!");
+        //Serial.println("Error parsing Losant JSON!");
         return;
     }
 
-    // Get the array of user records
     JsonArray records = doc.as<JsonArray>();
 
-    // Create temp variables until this function is resolved completely
+    // Temporarily store user information until all records are verified
+    //We need to pull data from Losant, this will be our placeholder until then
     bool found[NUM_USERS] = {};
     bool savedLate[NUM_USERS] = {};
     int savedCount[NUM_USERS] = {};
 
-    // Check that the record contains valid fields
-    //Ignore anything that is not 100% valid and complete
     for (JsonObject record : records) {
+
+        // Skip any records with missing or invalid information
         if (!record["userID"].is<const char*>() ||
             !record["isLATE"].is<bool>() ||
             !record["lateCOUNT"].is<int>()) {
@@ -178,7 +237,7 @@ void onUserLookup(const char *event, const char *data) {
 
         String id = record["userID"].as<const char*>();
 
-        // Match the Losant account to our RFID user
+        // Match each Losant record to a user in our local database
         for (int i = 0; i < NUM_USERS; i++) {
             if (id == users[i].userID) {
                 found[i] = true;
@@ -189,32 +248,38 @@ void onUserLookup(const char *event, const char *data) {
         }
     }
 
-    // Only update if the correct, full database is given
+    // Make sure we received information for every registered user
     for (int i = 0; i < NUM_USERS; i++) {
         if (!found[i]) {
-            Serial.println("Losant DB is Broken!");
+            //Serial.println("Missing user records from Losant!");
             return;
         }
     }
 
-    // Update the Photon's local info
+    // Update the local database now that all users are accounted for
     for (int i = 0; i < NUM_USERS; i++) {
-
-        users[i].isLATE = savedLate[i];//update late status for each user
+        users[i].isLATE = savedLate[i];
         users[i].lateCOUNT = savedCount[i];
 
-        Serial.print("Loaded: ");
+       /* Serial.print("Loaded: ");
         Serial.print(users[i].userID);
         Serial.print(" | isLATE: ");
         Serial.print(users[i].isLATE);
         Serial.print(" | lateCOUNT: ");
         Serial.println(users[i].lateCOUNT);
+        */
     }
 
+    // Allow users to scan in once synchronization is complete
     accountsLoaded = true;
-    Serial.println("ALL USER ACCOUNTS SYNCHRONIZED!");
+    //Serial.println("ALL USER ACCOUNTS SYNCHRONIZED!");
 }
 
+/****************************************************************************
+Item: Item Check
+Purpose: Checks the response from Losant to determine whether the selected
+item is available for checkout.
+****************************************************************************/
 void onItemCheck(const char *event, const char *data) {
 
     // Ignore responses after logout or cancellation
@@ -225,6 +290,7 @@ void onItemCheck(const char *event, const char *data) {
 
     StaticJsonDocument<1024> doc;
 
+    // Check if Losant returned valid data
     if (data == NULL || deserializeJson(doc, data) ||
         !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) {
 
@@ -236,7 +302,7 @@ void onItemCheck(const char *event, const char *data) {
 
     JsonObject record = doc[0];
 
-    // Make sure Losant returned the selected item
+    // Make sure Losant returned the correct item
     if (!record["itemID"].is<const char*>() ||
         String(record["itemID"].as<const char*>()) != ITEM_IDS[selectedObject] ||
         !record["isAVAILABLE"].is<bool>()) {
@@ -247,6 +313,7 @@ void onItemCheck(const char *event, const char *data) {
         return;
     }
 
+    // Display the availability of the selected item
     if (record["isAVAILABLE"].as<bool>()) {
         itemStatus = 2;
         showMessage("ITEM READY", "PRESS AGN", "TO BORROW");
@@ -259,27 +326,171 @@ void onItemCheck(const char *event, const char *data) {
 }
 
 /****************************************************************************
+Item: Request Active Loan
+Purpose: Checks Losant to determine whether the authenticated user already
+has equipment checked out. This prevents users from checking out multiple items 
+****************************************************************************/
+void requestActiveLoan() {
+
+    //checks to see if we have a valid user 
+    if (activeBorrower < 0 ||
+        activeBorrower >= NUM_USERS) {
+        return;
+    }
+
+    //sets correct session mode for user and initializes return item to -1 to prevent accidental returns
+    sessionMode = 1;
+    returnItem = -1;
+    loanLookupStartedAt = millis();
+
+    //formats the request to Losant to check for active loans
+    JsonDocument doc;
+    doc["userID"] = users[activeBorrower].userID;
+    String payload;
+    serializeJson(doc, payload);
+
+    //Serial.println("Checking active loans...");
+    //Serial.println(payload);
+
+    showMessage("CHECKING", "YOUR LOANS", "WAIT...");
+
+    //if we are not connected or if our publish fails, we will reset the session mode and display an error message
+    if (!Particle.connected() || !Particle.publish("it_loan_lookup", payload)) {
+        sessionMode = 0;
+
+        playAccessDenied();
+        showMessage("CLOUD", "ERROR", "SCAN OUT");
+    }
+}
+
+/****************************************************************************
+Item: Active Loan Response
+Purpose: Determines whether the user should enter checkout or return mode.
+****************************************************************************/
+void onLoanLookup(const char *event, const char *data) {
+
+    // Ignore responses outside an active lookup
+    if (sessionMode != 1 ||
+        activeBorrower < 0 ||
+        activeBorrower >= NUM_USERS) {
+        return;
+    }
+
+    Serial.print("Loan lookup response: ");
+    Serial.println(data ? data : "NULL");
+
+    JsonDocument doc;
+
+    // Validate the response
+    if (data == NULL ||
+        deserializeJson(doc, data) ||
+        !doc["totalCount"].is<int>() ||
+        !doc["items"].is<JsonArray>()) {
+
+        sessionMode = 0;
+
+        playAccessDenied();
+        showMessage("LOAN", "ERROR", "SCAN OUT");
+
+        return;
+    }
+
+    int count = doc["totalCount"].as<int>();
+    JsonArray items = doc["items"].as<JsonArray>();
+
+    // Prevent late users from entering either mode
+    if (users[activeBorrower].isLATE) {
+
+        sessionMode = 0;
+
+        playAccessDenied();
+        showMessage("ACCOUNT", "RESTRICTED", "SEE ADMIN");
+
+        return;
+    }
+
+    // No active loans: allow checkout
+    if (count == 0 && items.size() == 0) {
+
+        sessionMode = 2;
+
+        Serial.println("CHECKOUT MODE");
+
+        showCheckoutMenu();
+
+        return;
+    }
+
+    // Exactly one loan: identify the borrowed item
+    if (count == 1 && items.size() == 1) {
+
+        JsonObject record = items[0];
+
+        if (record["itemID"].is<const char*>() &&
+            record["recentUSER"].is<const char*>() &&
+            record["isAVAILABLE"].is<bool>() &&
+            !record["isAVAILABLE"].as<bool>() &&
+            users[activeBorrower].userID ==
+                record["recentUSER"].as<const char*>()) {
+
+            String itemID = record["itemID"].as<const char*>();
+
+            for (int i = 0; i < 3; i++) {
+
+                if (itemID == ITEM_IDS[i]) {
+
+                    returnItem = i;
+                    sessionMode = 3;
+                    beamWasBroken = false;
+
+                    Serial.println("RETURN MODE");
+
+                    Serial.print("Returning: ");
+                    Serial.println(ITEM_IDS[i]);
+
+                    const char* itemNames[3] = {
+                        "CHARGER",
+                        "GLUE",
+                        "PEN"
+                    };
+
+                    showMessage(
+                        "RETURN",
+                        itemNames[i],
+                        "DROP ITEM"
+                    );
+
+                    return;
+                }
+            }
+        }
+    }
+
+    // Invalid database response or multiple active loans
+    sessionMode = 0;
+    returnItem = -1;
+
+    Serial.println("INVALID LOAN RECORDS");
+
+    playAccessDenied();
+
+    showMessage("LOAN ERROR", "SEE ADMIN", "SCAN OUT");
+}
+/****************************************************************************
 Item: Publish Checkout
-Purpose: Sends the selected item and active borrower to Losant to record
-a successful equipment checkout.
+Purpose: Sends the selected item and active borrower to Losant 
 ****************************************************************************/
 void publishCheckout() {
 
     // Verify that a valid user and item are selected
-    if (activeBorrower == -1 ||
-        selectedObject == -1 ||
-        checkoutUpdatePending ||
-        checkoutUpdateFailed) {
-
+    if (activeBorrower == -1 || selectedObject == -1 || checkoutUpdatePending || checkoutUpdateFailed) {
         return;
     }
 
     // Prepare the JSON data for Losant
     StaticJsonDocument<256> doc;
-
     doc["itemID"] = ITEM_IDS[selectedObject];
     doc["userID"] = users[activeBorrower].userID;
-
     String payload;
     serializeJson(doc, payload);
 
@@ -287,24 +498,53 @@ void publishCheckout() {
     checkoutUpdatePending = true;
     checkoutUpdateStartedAt = millis();
 
-    Serial.println("Sending checkout to Losant...");
-    Serial.println(payload);
+    //Serial.println("Sending checkout to Losant...");
+    //Serial.println(payload);
 
     showMessage("SAVING", "CHECKOUT", "WAIT...");
 
     // Publish our checkout information
-    if (!Particle.connected() ||
-        !Particle.publish("it_checkout_item", payload)) {
-
+    if (!Particle.connected() || !Particle.publish("it_checkout_item", payload)) {
         checkoutUpdatePending = false;
         checkoutUpdateFailed = true;
 
-        Serial.println("Checkout publish failed!");
-
+       // Serial.println("Checkout publish failed!");
         playAccessDenied();
-
         showMessage("CLOUD", "ERROR", "SEE ADMIN");
     }
+}
+
+/****************************************************************************
+Item: Start Loan
+Purpose: Initializes the loan timer for a successfully borrowed item.
+****************************************************************************/
+void startLoan(int item, int borrower) {
+
+    // Verify valid item and borrower
+    if (item < 0 || item >= 3 ||
+        borrower < 0 || borrower >= NUM_USERS) {
+
+        return;
+    }
+
+    loanActive[item] = true;
+    loanStartedAt[item] = millis();
+    loanBorrower[item] = borrower;
+    lateRecorded[item] = false;
+
+    Serial.println("**************************");
+    Serial.println("LOAN STARTED");
+
+    Serial.print("Item: ");
+    Serial.println(ITEM_IDS[item]);
+
+    Serial.print("Borrower: ");
+    Serial.println(users[borrower].userID);
+
+    Serial.print("Loan duration (seconds): ");
+    Serial.println(LOAN_DURATION / 1000);
+
+    Serial.println("**************************");
 }
 
 /****************************************************************************
@@ -348,6 +588,11 @@ void onCheckoutUpdate(const char *event, const char *data) {
     Serial.print("Borrower: ");
     Serial.println(users[activeBorrower].userID);
 
+    // Start the timer for the borrowed item
+    startLoan(selectedObject, activeBorrower);
+    // Prevent additional checkouts until the user scans out
+    sessionMode = 4;
+
     // Reset checkout variables
     checkoutUpdatePending = false;
     checkoutUpdateFailed = false;
@@ -363,8 +608,7 @@ void onCheckoutUpdate(const char *event, const char *data) {
 }
 /****************************************************************************
 Item: Show message on OLED
-Purpose: Takes inputs for OLED and prints them out. Helps display user 
-and loan info
+Purpose: Takes inputs for OLED and prints them out
 ****************************************************************************/
 void showMessage(String line1, String line2, String line3) {
     oled.clear(PAGE);
@@ -378,7 +622,6 @@ void showMessage(String line1, String line2, String line3) {
     oled.display();
 }
 
-
 /****************************************************************************
 Item: Checkout menu
 Purpose: Displays the checkout menu for users to select their desired item
@@ -387,10 +630,13 @@ void showCheckoutMenu() {
     showMessage("R:CHARGER", "G:GLUE", "B:PEN");
 }
 
+/****************************************************************************
+Item: handleObjectButton
+Purpose: Checks for user permissions and then allows users to try checking out
+****************************************************************************/
 void handleObjectButton(int item) {
 
-    if (!accountsLoaded || activeBorrower == -1 ||
-        checkoutConfirmed) {
+    if (!accountsLoaded || activeBorrower == -1 || checkoutConfirmed || sessionMode != 2) {
         return;
     }
 
@@ -399,9 +645,15 @@ void handleObjectButton(int item) {
         return;
     }
 
+    // Prevent restricted users from borrowing
+    if (users[activeBorrower].isLATE) {
+        playAccessDenied();
+        showMessage("ACCOUNT", "RESTRICTED", "SEE ADMIN");
+        return;
+    }
+
     // Second press: only confirm an available item
     if (selectedObject == item && itemStatus == 2) {
-
         checkoutConfirmed = true;
         checkoutStartedAt = millis();
         cabinetWasOpened = (cabinetState == HIGH);
@@ -410,8 +662,8 @@ void handleObjectButton(int item) {
         showMessage("TAKE ITEM", "CLOSE", "CABINET");
     }
 
-    else {
-        // First press: check the selected item in Losant
+    else {// First press: check the selected item in Losant
+
         selectedObject = item;
         itemStatus = 1;
         itemCheckStartedAt = millis();
@@ -491,10 +743,313 @@ void playAccessDenied() {
     tone(SPEAKER_PIN, 1100, 450);
 }
 
-/*****************************************************************************
-Item: Setup function
-Purpose: Sets up the P2, RFID devices and prints generic start message
-*****************************************************************************/
+/****************************************************************************
+Item: Publish Late Penalty
+Purpose: Updates the user's account in Losant after a loan expires
+****************************************************************************/
+void publishLatePenalty(int item, int borrower) {
+
+    // Verify valid equipment and borrower
+    if (item < 0 || item >= 3 ||
+        borrower < 0 || borrower >= NUM_USERS) {
+        return;
+    }
+
+    JsonDocument doc;
+    doc["itemID"] = ITEM_IDS[item];
+    doc["userID"] = users[borrower].userID;
+    doc["isLATE"] = users[borrower].isLATE;
+    doc["lateCOUNT"] = users[borrower].lateCOUNT;
+    String payload;
+    serializeJson(doc, payload);
+
+    //Serial.println("Sending late penalty to Losant...");
+    //Serial.println(payload);
+
+    if (!Particle.connected() || !Particle.publish("it_loan_expired", payload)) {
+        //Serial.println("Late penalty publish failed!");
+    }
+        
+}
+/****************************************************************************
+Item: Check Loan Timers
+Purpose: Handles all active loans 
+****************************************************************************/
+void checkLoanTimers() {
+    for (int i = 0; i < 3; i++) {
+        // Ignore items without active loans
+        if (!loanActive[i]) {
+            continue;
+        }
+        // Ignore loans already recorded as late
+        if (lateRecorded[i]) {
+            continue;
+        }
+
+        // Check whether the loan has expired
+        if (millis() - loanStartedAt[i] >= LOAN_DURATION) {
+            int borrower = loanBorrower[i];
+            if (borrower < 0 || borrower >= NUM_USERS) {
+                continue;
+            }
+
+            lateRecorded[i] = true; // Prevent repeated penalties
+            
+            // Update the user's account
+            users[borrower].isLATE = true;
+            users[borrower].lateCOUNT++;
+
+            // Send this new information to Losant
+            publishLatePenalty(i, borrower);
+
+            /*
+            Serial.println("**************************");
+            Serial.println("LOAN EXPIRED");
+
+            Serial.print("Overdue item: ");
+            Serial.println(ITEM_IDS[i]);
+
+            Serial.print("Borrower: ");
+            Serial.println(users[borrower].userID);
+
+            Serial.print("Late return count: ");
+            Serial.println(users[borrower].lateCOUNT);
+
+            Serial.println("ACCOUNT RESTRICTED");
+            Serial.println("**************************");
+            */
+        }
+    }
+}
+
+/****************************************************************************
+Item: Late Penalty Response
+Purpose: Cofnrims late update in Losant
+****************************************************************************/
+void onLatePenaltyUpdate(const char *event, const char *data) {
+
+   // Serial.print("Late penalty response: ");
+    //Serial.println(data ? data : "NULL");
+
+    JsonDocument doc;
+    if (data == NULL || deserializeJson(doc, data) || !doc["success"].is<bool>() || !doc["success"].as<bool>()) {
+        //Serial.println("LATE PENALTY SYNC FAILED!");
+        return;
+    }
+
+    //Serial.println("LATE PENALTY SAVED TO LOSANT!");
+}
+
+/****************************************************************************
+Item: Publish Return
+Purpose: Sends the returned equipment and borrower information to Losant
+after a valid return
+****************************************************************************/
+void publishReturn() {
+
+    // Verify that we are expecting a return
+    if (sessionMode != 3 ||
+        returnUpdatePending ||
+        activeBorrower < 0 ||
+        activeBorrower >= NUM_USERS ||
+        returnItem < 0 ||
+        returnItem >= 3) {
+
+        return;
+    }
+
+    // Prevent late users from returning equipment
+    if (users[activeBorrower].isLATE) {
+
+        sessionMode = 0;
+
+        playAccessDenied();
+        showMessage("ACCOUNT", "RESTRICTED", "SEE ADMIN");
+
+        return;
+    }
+
+    // Verify the local loan belongs to this borrower
+    if (!loanActive[returnItem] ||
+        loanBorrower[returnItem] != activeBorrower) {
+
+        sessionMode = 6;
+
+        Serial.println("INVALID LOCAL LOAN");
+
+        playAccessDenied();
+        showMessage("LOAN ERROR", "SEE ADMIN", "");
+
+        return;
+    }
+
+    // Verify the loan has not expired
+    if (lateRecorded[returnItem] ||
+        millis() - loanStartedAt[returnItem] >= LOAN_DURATION) {
+
+        checkLoanTimers();
+
+        sessionMode = 0;
+
+        playAccessDenied();
+        showMessage("RETURN", "TOO LATE", "SEE ADMIN");
+
+        return;
+    }
+
+    // Prepare the return information
+    JsonDocument doc;
+
+    doc["itemID"] = ITEM_IDS[returnItem];
+    doc["userID"] = users[activeBorrower].userID;
+
+    String payload;
+    serializeJson(doc, payload);
+
+    // Stop the loan timer immediately after physical return
+    loanActive[returnItem] = false;
+
+    // Prepare to receive confirmation from Losant
+    sessionMode = 5;
+    returnUpdatePending = true;
+    returnUpdateStartedAt = millis();
+
+    Serial.println("**************************");
+    Serial.println("PHYSICAL RETURN DETECTED");
+    Serial.println("LOAN TIMER STOPPED");
+    Serial.println("Sending return to Losant...");
+    Serial.println(payload);
+    Serial.println("**************************");
+
+    showMessage("SAVING", "RETURN", "WAIT...");
+
+    // Publish return information
+    if (!Particle.connected() ||
+        !Particle.publish("it_return_item", payload)) {
+
+        returnUpdatePending = false;
+        sessionMode = 6;
+
+        Serial.println("Return publish failed!");
+
+        playAccessDenied();
+        showMessage("RETURN", "FAILED", "SEE ADMIN");
+    }
+}
+
+/****************************************************************************
+Item: Return Response
+Purpose: Confirms that Losant successfully processed the equipment return
+and resets the associated loan information.
+****************************************************************************/
+void onReturnUpdate(const char *event, const char *data) {
+
+    // Ignore unexpected responses
+    if (!returnUpdatePending ||
+        sessionMode != 5 ||
+        returnItem < 0 ||
+        returnItem >= 3) {
+
+        return;
+    }
+
+    Serial.print("Return response: ");
+    Serial.println(data ? data : "NULL");
+
+    JsonDocument doc;
+
+    // Verify that Losant successfully processed the return
+    if (data == NULL ||
+        deserializeJson(doc, data) ||
+        !doc["success"].is<bool>() ||
+        !doc["success"].as<bool>()) {
+
+        returnUpdatePending = false;
+        sessionMode = 6;
+
+        Serial.println("RETURN UPDATE FAILED!");
+
+        playAccessDenied();
+        showMessage("RETURN", "FAILED", "SEE ADMIN");
+
+        return;
+    }
+
+    Serial.println("**************************");
+    Serial.println("RETURN SUCCESSFUL!");
+
+    Serial.print("Returned item: ");
+    Serial.println(ITEM_IDS[returnItem]);
+
+    Serial.print("Returned by: ");
+    Serial.println(users[activeBorrower].userID);
+
+    Serial.println("**************************");
+
+    // Reset all loan information for this item
+    loanActive[returnItem] = false;
+    loanStartedAt[returnItem] = 0;
+    loanBorrower[returnItem] = -1;
+    lateRecorded[returnItem] = false;
+
+    // Reset return transaction variables
+    returnUpdatePending = false;
+    returnItem = -1;
+    beamWasBroken = false;
+
+    // Require user to log out
+    sessionMode = 4;
+
+    playAccessGranted();
+
+    showMessage("RETURN", "COMPLETE", "SCAN OUT");
+}
+
+/****************************************************************************
+Item: Webhook Response Router
+Purpose: Routes Particle webhook responses to their appropriate functions
+while reducing the number of required subscriptions.
+****************************************************************************/
+/****************************************************************************
+Item: Webhook Response Router
+Purpose: Routes Particle webhook responses to their appropriate functions
+while reducing the number of required subscriptions.
+****************************************************************************/
+void onWebhookResponse(const char *event, const char *data) {
+
+    String eventName = event;
+
+    Serial.print("Webhook received: ");
+    Serial.println(eventName);
+
+    if (eventName.indexOf("/it_checkout_item/") >= 0) {
+
+        onCheckoutUpdate(event, data);
+
+    }
+    else if (eventName.indexOf("/it_loan_expired/") >= 0) {
+
+        onLatePenaltyUpdate(event, data);
+
+    }
+    else if (eventName.indexOf("/it_loan_lookup/") >= 0) {
+
+        onLoanLookup(event, data);
+
+    }
+    else if (eventName.indexOf("/it_return_item/") >= 0) {
+
+        onReturnUpdate(event, data);
+    }
+}
+
+//***********************************************************************************************************/
+//
+//
+//Section 4: Setup
+//
+//
+//***********************************************************************************************************/
 void setup() {
     Serial.begin(9600); 
 
@@ -512,7 +1067,7 @@ void setup() {
 }
 
     //Initialize the magnetic switch
-    pinMode(CABINET_SWITCH_PIN, INPUT);
+    pinMode(CABINET_SWITCH_PIN, INPUT_PULLUP); //using a pullup resistor because I forgot to use a physical one 
 
     cabinetState = digitalRead(CABINET_SWITCH_PIN);
     lastCabinetReading = cabinetState;
@@ -532,23 +1087,59 @@ void setup() {
     // Connect to Blynk for admin controls
     delay(5000); //We are using delay to prevent ANY action/commands being taken during any important processes
 
-    //subsrcibe to any updates for user accounts
-    Particle.subscribe("hook-response/it_users_request", onUserLookup);
-    Particle.subscribe("hook-response/it_item_check", onItemCheck);
-    Particle.subscribe(System.deviceID() + "/hook-response/it_checkout_item/",onCheckoutUpdate);
-    
+    // Subscribe to user and equipment lookups
+    Particle.subscribe(
+        "hook-response/it_users_request",
+        onUserLookup
+    );
+
+    Particle.subscribe(
+        "hook-response/it_item_check",
+        onItemCheck
+    );
+
+    // Subscribe to all device-specific webhook responses
+    bool routerSubscribed = Particle.subscribe(
+        System.deviceID() + "/hook-response/",
+        onWebhookResponse
+    );
+
+    Serial.print("Webhook router subscription: ");
+    Serial.println(routerSubscribed ? "SUCCESS" : "FAILED");
+
+
     Serial.println("Connecting to Blynk...");
     Blynk.begin(BLYNK_AUTH_TOKEN);
     Serial.println("Blynk connection finished!");
 }
 
-/*****************************************************************************
-Item: Main Loop
-Purpose: Keeps the system running once setup is complete. 
-*****************************************************************************/
+//***********************************************************************************************************/
+//
+//
+//Section 5: Loop
+//
+//
+//***********************************************************************************************************/
 void loop() {
     //starts communication with the Blynk app
     Blynk.run();
+
+    // Monitor all active equipment loans
+    checkLoanTimers();
+
+    // Check whether Losant responded to the loan lookup
+    if (sessionMode == 1 &&
+        millis() - loanLookupStartedAt >=
+        LOAN_LOOKUP_TIMEOUT) {
+
+        sessionMode = 0;
+
+        Serial.println("Loan lookup timed out!");
+
+        playAccessDenied();
+
+        showMessage("LOOKUP", "TIMEOUT", "SCAN OUT");
+    }
 
     // Check whether Losant responded in time
     if (checkoutUpdatePending &&
@@ -571,6 +1162,21 @@ void loop() {
         playAccessDenied();
         showMessage("LOOKUP", "TIMEOUT", "TRY AGAIN");
     }
+
+    // Check whether Losant responded to the return request
+if (returnUpdatePending &&
+    millis() - returnUpdateStartedAt >=
+    RETURN_UPDATE_TIMEOUT) {
+
+    returnUpdatePending = false;
+    sessionMode = 6;
+
+    Serial.println("Return update timed out!");
+
+    playAccessDenied();
+
+    showMessage("RETURN", "TIMEOUT", "SEE ADMIN");
+}
     // Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
     int cabinetReading = digitalRead(CABINET_SWITCH_PIN);
 
@@ -647,18 +1253,58 @@ void loop() {
         lastButtonReading[i] = reading;
     }
 
-    int beamState = digitalRead(RETURN_BEAM_PIN);
-    if (beamState != lastBeamState) { //if a change in the sensor is detected, check if the beam was broken or restored
+    // Monitor the IR break beam return sensor
+int beamState = digitalRead(RETURN_BEAM_PIN);
+
+// Cancel return mode if the user becomes late
+if (sessionMode == 3 &&
+    activeBorrower >= 0 &&
+    users[activeBorrower].isLATE) {
+
+    sessionMode = 0;
+    returnItem = -1;
+    beamWasBroken = false;
+
+    playAccessDenied();
+
+    showMessage("RETURN", "TOO LATE", "SEE ADMIN");
+}
+
+// Only process returns during an authenticated return session
+if (sessionMode == 3 &&
+    activeBorrower >= 0 &&
+    returnItem >= 0 &&
+    !returnUpdatePending) {
+
+    if (beamState != lastBeamState) {
+
+        // Equipment has entered the return opening
         if (beamState == LOW) {
+
             Serial.println("RETURN IN PROGRESS");
+
             beamWasBroken = true;
         }
+
+        // Equipment has passed through the return opening
         else if (beamWasBroken) {
-            Serial.println("RETURN COMPLETE");
+
+            Serial.println("ITEM PASSED THROUGH BEAM");
+
             beamWasBroken = false;
+
+            publishReturn();
         }
-        lastBeamState = beamState;
     }
+}
+else {
+
+    // Ignore beam interruptions outside return mode
+    beamWasBroken = false;
+}
+
+// Always track the current beam state
+lastBeamState = beamState;
 
    // Request saved users once after startup
    static unsigned long loopStartTime = millis();
@@ -713,7 +1359,7 @@ void loop() {
             //If they have checked out an item, they must close the cabinet before logging out
             if (activeBorrower == i) {
 
-                if (checkoutConfirmed && cabinetState == HIGH) {
+                if (checkoutConfirmed && (cabinetState == HIGH) ) {
                     Serial.println("Close the cabinet before logging out.");
 
                     showMessage("CLOSE", "CABINET", "FIRST");
@@ -728,6 +1374,10 @@ void loop() {
                     selectedObject = -1;
                     checkoutConfirmed = false;
                     itemStatus = 0;
+
+                    sessionMode = 0;
+                    returnItem = -1;
+                    beamWasBroken = false;
 
                     showMessage("Goodbye!", "", "");
                     delay(3000);//wait 3 seconds to confirm user logout then return to main page. DO NOT allow any other commands during this time
@@ -783,7 +1433,7 @@ void loop() {
                 showMessage(users[i].userID, "ACCESS", "GRANTED");
                 delay(3000); //Confirm user status, and then prepare menu
 
-                showCheckoutMenu();
+                requestActiveLoan();            
             }
 
             // Check repeated late returns and "bad" users
