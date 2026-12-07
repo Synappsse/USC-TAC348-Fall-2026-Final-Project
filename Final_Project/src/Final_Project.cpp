@@ -19,7 +19,7 @@ SYSTEM_THREAD(ENABLED);
 
 //Bring in the libraries for the OLED, Blynk, and RFID scanner
 #define ARDUINOJSON_ENABLE_ARDUINO_STRING 1
-#include <ArduinoJson.h>
+#include <ArduinoJson.h> //this will be used to enable our JSON communication with Losant
 #include <blynk.h>
 #include <MFRC522.h>
 #include <SparkFunMicroOLED.h>
@@ -183,7 +183,7 @@ User users[] = {
     User("USER003", "32 7F D0 55", false, 1)
 };
 
-const int NUM_USERS = sizeof(users) / sizeof(users[0]);//keeps track of user amount in database
+const int NUM_USERS = 3;//keeps track of user amount in database. Later on, this should be changed to a dynamic allocation to allow for more users to be added
 int selectedUser = -1; // keeps track of which user is currently being viewed by admin. set to -1 to prevent incorrect selection
 int activeBorrower = -1; //keeps track of which user is actively attempting to borrow 
 bool userRequestSent = false; //starting flag for user database request
@@ -203,76 +203,59 @@ Item: User Lookup
 Purpose: Retrieves the latest user information from Losant and updates
 the local user database on the P2 during startup.
 ****************************************************************************/
+/****************************************************************************
+Item: User Lookup
+Purpose: Updates the local p2 user database with information from Losant
+****************************************************************************/
 void onUserLookup(const char *event, const char *data) {
-    // Do nothing if no data is received
-    if (data == NULL) {
-        return;
-    }
+    JsonDocument doc;//parse the json data from Losant into a document for processing
 
-    // Convert the Losant response from JSON into readable data
-    StaticJsonDocument<1024> doc;
-    DeserializationError error = deserializeJson(doc, data);
-
-    if (error) {
-        //Serial.println("Error parsing Losant JSON!");
+    // Make sure we received valid JSON data
+    if (data == NULL || deserializeJson(doc, data)) { //developer note: deserialize only returns 0 on success, so if it returns anything else we have an error
         return;
     }
 
     JsonArray records = doc.as<JsonArray>();
+    bool found[NUM_USERS] = {false, false,false}; //creates an array of bools to check if we found all users (with correct and complete data)
+    bool savedLate[NUM_USERS] = {false, false, false}; //creates an array of bools to save the late status of each user
+    int savedCount[NUM_USERS] = {0,0,0}; //creates an array of ints to save the late count of each user
 
-    // Temporarily store user information until all records are verified
-    //We need to pull data from Losant, this will be our placeholder until then
-    bool found[NUM_USERS] = {};
-    bool savedLate[NUM_USERS] = {};
-    int savedCount[NUM_USERS] = {};
+    // Go through each user received from Losant
+    for (int i = 0; i < records.size(); i++) {
+        JsonObject record = records[i];
 
-    for (JsonObject record : records) {
-
-        // Skip any records with missing or invalid information
-        if (!record["userID"].is<const char*>() ||
-            !record["isLATE"].is<bool>() ||
-            !record["lateCOUNT"].is<int>()) {
+        // Skip incomplete or invalid user records
+        if (!record["userID"].is<const char*>() || !record["isLATE"].is<bool>() || !record["lateCOUNT"].is<int>()) {
             continue;
         }
 
-        String id = record["userID"].as<const char*>();
+        const char* id = record["userID"];
 
-        // Match each Losant record to a user in our local database
-        for (int i = 0; i < NUM_USERS; i++) {
-            if (id == users[i].userID) {
-                found[i] = true;
-                savedLate[i] = record["isLATE"].as<bool>();
-                savedCount[i] = record["lateCOUNT"].as<int>();
+        // Match the Losant user to our local database
+        for (int j = 0; j < NUM_USERS; j++) {
+            if (users[j].userID == id) { //compare the user ID from Losant to the user ID in our local database
+                found[j] = true;
+                savedLate[j] = record["isLATE"];
+                savedCount[j] = record["lateCOUNT"];
                 break;
             }
         }
     }
 
-    // Make sure we received information for every registered user
+    // Make sure all users were found before updating. This is to prevent any errors with missing or damaged user records
     for (int i = 0; i < NUM_USERS; i++) {
         if (!found[i]) {
-            //Serial.println("Missing user records from Losant!");
             return;
         }
     }
 
-    // Update the local database now that all users are accounted for
+    // Update the information on the P2's local side
     for (int i = 0; i < NUM_USERS; i++) {
         users[i].isLATE = savedLate[i];
         users[i].lateCOUNT = savedCount[i];
-
-       /* Serial.print("Loaded: ");
-        Serial.print(users[i].userID);
-        Serial.print(" | isLATE: ");
-        Serial.print(users[i].isLATE);
-        Serial.print(" | lateCOUNT: ");
-        Serial.println(users[i].lateCOUNT);
-        */
     }
 
-    // Allow users to scan in once synchronization is complete
-    accountsLoaded = true;
-    //Serial.println("ALL USER ACCOUNTS SYNCHRONIZED!");
+    accountsLoaded = true;//set the flag for all accounts being loaded to true so our P2 knows were ready to go
 }
 
 /****************************************************************************
