@@ -189,7 +189,6 @@ int activeBorrower = -1; //keeps track of which user is actively attempting to b
 bool userRequestSent = false; //starting flag for user database request
 bool accountsLoaded = false; //starting flag to check on status and validity of database transfer
 
-
 //***********************************************************************************************************/
 //
 //
@@ -198,11 +197,6 @@ bool accountsLoaded = false; //starting flag to check on status and validity of 
 //
 //***********************************************************************************************************/
 
-/****************************************************************************
-Item: User Lookup
-Purpose: Retrieves the latest user information from Losant and updates
-the local user database on the P2 during startup.
-****************************************************************************/
 /****************************************************************************
 Item: User Lookup
 Purpose: Updates the local p2 user database with information from Losant
@@ -260,11 +254,6 @@ void onUserLookup(const char *event, const char *data) {
 
 /****************************************************************************
 Item: Item Check
-Purpose: Checks the response from Losant to determine whether the selected
-item is available for checkout.
-****************************************************************************/
-/****************************************************************************
-Item: Item Check
 Purpose: Checks if the selected item is available for checkout
 ****************************************************************************/
 void onItemCheck(const char *event, const char *data) {
@@ -312,11 +301,7 @@ void onItemCheck(const char *event, const char *data) {
         showMessage("ITEM OUT", "TRY LATER", "COLOR");
     }
 }
-/****************************************************************************
-Item: Request Active Loan
-Purpose: Checks Losant to determine whether the authenticated user already
-has equipment checked out. This prevents users from checking out multiple items 
-****************************************************************************/
+
 /****************************************************************************
 Item: Request Active Loan
 Purpose: Checks if the current user already has an item checked out
@@ -344,117 +329,67 @@ void requestActiveLoan() {
         showMessage("SCAN OUT", "TRY AGAIN", "");
     }
 }
+
 /****************************************************************************
 Item: Active Loan Response
 Purpose: Determines whether the user should enter checkout or return mode.
 ****************************************************************************/
 void onLoanLookup(const char *event, const char *data) {
-
-    // Ignore responses outside an active lookup
-    if (sessionMode != 1 ||
-        activeBorrower < 0 ||
-        activeBorrower >= NUM_USERS) {
+    if (sessionMode != 1 || activeBorrower < 0 || activeBorrower >= NUM_USERS) {
         return;
     }
-
-    Serial.print("Loan lookup response: ");
-    Serial.println(data ? data : "NULL");
 
     JsonDocument doc;
 
-    // Validate the response
-    if (data == NULL ||
-        deserializeJson(doc, data) ||
-        !doc["totalCount"].is<int>() ||
-        !doc["items"].is<JsonArray>()) {
-
+    if (data == NULL || deserializeJson(doc, data) ||
+        !doc["totalCount"].is<int>() || !doc["items"].is<JsonArray>()) {
         sessionMode = 0;
-
-        playAccessDenied();
-        showMessage("LOAN", "ERROR", "SCAN OUT");
-
+        showMessage("SCAN OUT", "TRY AGAIN", "");
         return;
     }
 
-    int count = doc["totalCount"].as<int>();
-    JsonArray items = doc["items"].as<JsonArray>();
+    int count = doc["totalCount"];
+    JsonArray items = doc["items"];
 
-    // Prevent late users from entering either mode
     if (users[activeBorrower].isLATE) {
-
         sessionMode = 0;
-
-        playAccessDenied();
         showMessage("ACCOUNT", "RESTRICTED", "SEE ADMIN");
-
         return;
     }
 
-    // No active loans: allow checkout
+    // No active loans
     if (count == 0 && items.size() == 0) {
-
         sessionMode = 2;
-
-        Serial.println("CHECKOUT MODE");
-
         showCheckoutMenu();
-
         return;
     }
 
-    // Exactly one loan: identify the borrowed item
+    // Check for a valid active loan
     if (count == 1 && items.size() == 1) {
-
         JsonObject record = items[0];
-
         if (record["itemID"].is<const char*>() &&
             record["recentUSER"].is<const char*>() &&
-            record["isAVAILABLE"].is<bool>() &&
-            !record["isAVAILABLE"].as<bool>() &&
-            users[activeBorrower].userID ==
-                record["recentUSER"].as<const char*>()) {
-
-            String itemID = record["itemID"].as<const char*>();
+            record["isAVAILABLE"].is<bool>()) {
+            const char* itemID = record["itemID"];
+            const char* borrower = record["recentUSER"];
+            bool available = record["isAVAILABLE"];
 
             for (int i = 0; i < 3; i++) {
-
-                if (itemID == ITEM_IDS[i]) {
-
+                if (String(itemID) == ITEM_IDS[i] &&
+                    users[activeBorrower].userID == borrower && !available) {
                     returnItem = i;
                     sessionMode = 3;
                     beamWasBroken = false;
-
-                    Serial.println("RETURN MODE");
-
-                    Serial.print("Returning: ");
-                    Serial.println(ITEM_IDS[i]);
-
-                    const char* itemNames[3] = {
-                        "CHARGER",
-                        "GLUE",
-                        "PEN"
-                    };
-
-                    showMessage(
-                        "RETURN",
-                        itemNames[i],
-                        "DROP ITEM"
-                    );
-
+                    const char* itemNames[3] = {"CHARGER", "GLUE", "PEN"};
+                    showMessage("RETURN", itemNames[i], "DROP ITEM");
                     return;
                 }
             }
         }
     }
 
-    // Invalid database response or multiple active loans
     sessionMode = 0;
     returnItem = -1;
-
-    Serial.println("INVALID LOAN RECORDS");
-
-    playAccessDenied();
-
     showMessage("LOAN ERROR", "SEE ADMIN", "SCAN OUT");
 }
 /****************************************************************************
@@ -462,14 +397,13 @@ Item: Publish Checkout
 Purpose: Sends the selected item and active borrower to Losant 
 ****************************************************************************/
 void publishCheckout() {
-
     // Verify that a valid user and item are selected
     if (activeBorrower == -1 || selectedObject == -1 || checkoutUpdatePending || checkoutUpdateFailed) {
         return;
     }
 
     // Prepare the JSON data for Losant
-    StaticJsonDocument<256> doc;
+    JsonDocument doc;
     doc["itemID"] = ITEM_IDS[selectedObject];
     doc["userID"] = users[activeBorrower].userID;
     String payload;
@@ -758,12 +692,8 @@ Purpose: Handles all active loans
 ****************************************************************************/
 void checkLoanTimers() {
     for (int i = 0; i < 3; i++) {
-        // Ignore items without active loans
-        if (!loanActive[i]) {
-            continue;
-        }
-        // Ignore loans already recorded as late
-        if (lateRecorded[i]) {
+        // Ignore inactive loans or loans already marked late
+        if (!loanActive[i] || lateRecorded[i]) {
             continue;
         }
 
@@ -1174,13 +1104,10 @@ void loop() {
     // for 10 seconds after checkout confirmation
     if (checkoutConfirmed &&
         cabinetState == HIGH &&
-        millis() - checkoutStartedAt >= CABINET_WARNING_TIME &&
-        !cabinetWarningOn) {
-
+        millis() - checkoutStartedAt >= CABINET_WARNING_TIME && !cabinetWarningOn) {
         cabinetWarningOn = true;
 
-        Serial.println("WARNING: CLOSE THE CABINET!");
-
+        //Serial.println("WARNING: CLOSE THE CABINET!");
         tone(SPEAKER_PIN, 1100);
         showMessage("PLEASE", "CLOSE", "CABINET");
     }
@@ -1204,54 +1131,36 @@ void loop() {
         lastButtonReading[i] = reading;
     }
 
-    // Monitor the IR break beam return sensor
-    int beamState = digitalRead(RETURN_BEAM_PIN);
-
+    int beamState = digitalRead(RETURN_BEAM_PIN);  // Get the lastest reading of the beam state
     // Cancel return mode if the user becomes late
     if (sessionMode == 3 &&
         activeBorrower >= 0 &&
         users[activeBorrower].isLATE) {
-
         sessionMode = 0;
         returnItem = -1;
         beamWasBroken = false;
-
         playAccessDenied();
-
         showMessage("RETURN", "TOO LATE", "SEE ADMIN");
     }
 
     // Only process returns during an authenticated return session
-    if (sessionMode == 3 &&
-        activeBorrower >= 0 &&
-        returnItem >= 0 &&
-        !returnUpdatePending) {
-
+    if (sessionMode == 3 && activeBorrower >= 0 && returnItem >= 0 && !returnUpdatePending) {
         if (beamState != lastBeamState) {
-
             // Equipment has entered the return opening
             if (beamState == LOW) {
-
-                Serial.println("RETURN IN PROGRESS");
-
+                //Serial.println("RETURN IN PROGRESS");
                 beamWasBroken = true;
             }
-
             // Equipment has passed through the return opening
             else if (beamWasBroken) {
-
-                Serial.println("ITEM PASSED THROUGH BEAM");
-
+                //Serial.println("ITEM PASSED THROUGH BEAM");
                 beamWasBroken = false;
-
                 publishReturn();
             }
         }
     }
     else {
-
-    // Ignore beam interruptions outside return mode
-    beamWasBroken = false;
+        beamWasBroken = false; // Ignore beam interruptions outside return mode
     }
 
     // Always track the current beam state
