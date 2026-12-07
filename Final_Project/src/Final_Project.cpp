@@ -274,24 +274,31 @@ void onItemCheck(const char *event, const char *data) {
     }
 
     JsonDocument doc;
+
+    // Read incoming JSON data
+    if (data == NULL || deserializeJson(doc, data) ||
+        !doc.is<JsonArray>() || doc.size() == 0) {
+        itemStatus = 0;
+        showCheckoutMenu();
+        return;
+    }
+
     JsonObject record = doc[0];
 
-    // Check if we received valid JSON and item information
-    if (data == NULL || deserializeJson(doc, data) || !doc.is<JsonArray>() || doc.size() == 0 || !record["itemID"].is<const char*>() || !record["isAVAILABLE"].is<bool>()) {
+    // Check that the item information is valid
+    if (!record["itemID"].is<const char*>() || !record["isAVAILABLE"].is<bool>()) {
         itemStatus = 0;
-        playAccessDenied();
-        showMessage("LOOKUP", "FAILED", "TRY AGAIN");
+        showCheckoutMenu();
         return;
     }
 
     const char* itemID = record["itemID"];
     bool available = record["isAVAILABLE"];
 
-    // Make sure we received information for the correct item
+    // Make sure we received the correct item
     if (String(itemID) != ITEM_IDS[selectedObject]) {
         itemStatus = 0;
-        playAccessDenied();
-        showMessage("LOOKUP", "FAILED", "TRY AGAIN");
+        showCheckoutMenu();
         return;
     }
 
@@ -310,39 +317,33 @@ Item: Request Active Loan
 Purpose: Checks Losant to determine whether the authenticated user already
 has equipment checked out. This prevents users from checking out multiple items 
 ****************************************************************************/
+/****************************************************************************
+Item: Request Active Loan
+Purpose: Checks if the current user already has an item checked out
+****************************************************************************/
 void requestActiveLoan() {
-
-    //checks to see if we have a valid user 
-    if (activeBorrower < 0 ||
-        activeBorrower >= NUM_USERS) {
+    if (activeBorrower < 0 || activeBorrower >= NUM_USERS) {
         return;
     }
 
-    //sets correct session mode for user and initializes return item to -1 to prevent accidental returns
     sessionMode = 1;
     returnItem = -1;
     loanLookupStartedAt = millis();
 
-    //formats the request to Losant to check for active loans
+    // Create JSON request with the user's ID
     JsonDocument doc;
     doc["userID"] = users[activeBorrower].userID;
     String payload;
     serializeJson(doc, payload);
 
-    //Serial.println("Checking active loans...");
-    //Serial.println(payload);
-
     showMessage("CHECKING", "YOUR LOANS", "WAIT...");
 
-    //if we are not connected or if our publish fails, we will reset the session mode and display an error message
+    // Send request to Losant
     if (!Particle.connected() || !Particle.publish("it_loan_lookup", payload)) {
         sessionMode = 0;
-
-        playAccessDenied();
-        showMessage("CLOUD", "ERROR", "SCAN OUT");
+        showMessage("SCAN OUT", "TRY AGAIN", "");
     }
 }
-
 /****************************************************************************
 Item: Active Loan Response
 Purpose: Determines whether the user should enter checkout or return mode.
@@ -1278,8 +1279,7 @@ void loop() {
         return;
     }
 
-    //Prepare to grab the ID of any scanned card
-    String scanId = "";
+    String scanId = "";//Prepare to grab the ID of any scanned card
     for (byte i = 0; i < mfrc522.uid.size; i++) {
         if (i > 0) {
             scanId += " ";
@@ -1337,7 +1337,7 @@ void loop() {
             }
             //testing output for identified users
             //prints test result of users history
-           /* Serial.print("User: ");
+            /*Serial.print("User: ");
             Serial.println(users[i].userID);
             Serial.print("Late Returns: ");
             Serial.println(users[i].lateCOUNT);*/
@@ -1375,8 +1375,7 @@ void loop() {
             break; //once the system knows who the user is and what they should do, we can break out of the loop
         }
     }
-    //if the card we read is not in the data base, then deny access entirely
-    if (userFound == false) {
+    if (userFound == false) {//if the card we read is not in the data base, then deny access entirely
         //Serial.println("UNKNOWN CARD");
         //Serial.println("ACCESS DENIED");
         playAccessDenied();
