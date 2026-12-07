@@ -263,41 +263,39 @@ Item: Item Check
 Purpose: Checks the response from Losant to determine whether the selected
 item is available for checkout.
 ****************************************************************************/
+/****************************************************************************
+Item: Item Check
+Purpose: Checks if the selected item is available for checkout
+****************************************************************************/
 void onItemCheck(const char *event, const char *data) {
 
-    // Ignore responses after logout or cancellation
-    if (itemStatus != 1 || activeBorrower == -1 ||
-        selectedObject == -1) {
+    if (itemStatus != 1 || activeBorrower == -1 || selectedObject == -1) {
         return;
     }
 
-    StaticJsonDocument<1024> doc;
-
-    // Check if Losant returned valid data
-    if (data == NULL || deserializeJson(doc, data) ||
-        !doc.is<JsonArray>() || doc.as<JsonArray>().size() == 0) {
-
-        itemStatus = 0;
-        playAccessDenied();
-        showMessage("LOOKUP", "FAILED", "TRY AGAIN");
-        return;
-    }
-
+    JsonDocument doc;
     JsonObject record = doc[0];
 
-    // Make sure Losant returned the correct item
-    if (!record["itemID"].is<const char*>() ||
-        String(record["itemID"].as<const char*>()) != ITEM_IDS[selectedObject] ||
-        !record["isAVAILABLE"].is<bool>()) {
-
+    // Check if we received valid JSON and item information
+    if (data == NULL || deserializeJson(doc, data) || !doc.is<JsonArray>() || doc.size() == 0 || !record["itemID"].is<const char*>() || !record["isAVAILABLE"].is<bool>()) {
         itemStatus = 0;
         playAccessDenied();
         showMessage("LOOKUP", "FAILED", "TRY AGAIN");
         return;
     }
 
-    // Display the availability of the selected item
-    if (record["isAVAILABLE"].as<bool>()) {
+    const char* itemID = record["itemID"];
+    bool available = record["isAVAILABLE"];
+
+    // Make sure we received information for the correct item
+    if (String(itemID) != ITEM_IDS[selectedObject]) {
+        itemStatus = 0;
+        playAccessDenied();
+        showMessage("LOOKUP", "FAILED", "TRY AGAIN");
+        return;
+    }
+
+    if (available) {
         itemStatus = 2;
         showMessage("ITEM READY", "PRESS AGN", "TO BORROW");
     }
@@ -307,7 +305,6 @@ void onItemCheck(const char *event, const char *data) {
         showMessage("ITEM OUT", "TRY LATER", "COLOR");
     }
 }
-
 /****************************************************************************
 Item: Request Active Loan
 Purpose: Checks Losant to determine whether the authenticated user already
@@ -1111,29 +1108,18 @@ void loop() {
     checkLoanTimers();
 
     // Check whether Losant responded to the loan lookup
-    if (sessionMode == 1 &&
-        millis() - loanLookupStartedAt >=
-        LOAN_LOOKUP_TIMEOUT) {
-
+    if (sessionMode == 1 && millis() - loanLookupStartedAt >= LOAN_LOOKUP_TIMEOUT) {
         sessionMode = 0;
-
-        Serial.println("Loan lookup timed out!");
-
+        //Serial.println("Loan lookup timed out!");
         playAccessDenied();
-
         showMessage("LOOKUP", "TIMEOUT", "SCAN OUT");
     }
 
     // Check whether Losant responded in time
-    if (checkoutUpdatePending &&
-        millis() - checkoutUpdateStartedAt >=
-        CHECKOUT_UPDATE_TIMEOUT) {
-
+    if (checkoutUpdatePending && millis() - checkoutUpdateStartedAt >= CHECKOUT_UPDATE_TIMEOUT) {
         checkoutUpdatePending = false;
         checkoutUpdateFailed = true;
-
-        Serial.println("Checkout update timed out!");
-
+        //Serial.println("Checkout update timed out!");
         playAccessDenied();
         showMessage("CLOUD", "TIMEOUT", "SEE ADMIN");
     }
@@ -1146,22 +1132,22 @@ void loop() {
         showMessage("LOOKUP", "TIMEOUT", "TRY AGAIN");
     }
 
-    // Check whether Losant responded to the return request
-if (returnUpdatePending &&
-    millis() - returnUpdateStartedAt >=
-    RETURN_UPDATE_TIMEOUT) {
+        // Check whether Losant responded to the return request
+    if (returnUpdatePending &&
+        millis() - returnUpdateStartedAt >=
+        RETURN_UPDATE_TIMEOUT) {
 
-    returnUpdatePending = false;
-    sessionMode = 6;
+        returnUpdatePending = false;
+        sessionMode = 6;
 
-    Serial.println("Return update timed out!");
+        Serial.println("Return update timed out!");
 
-    playAccessDenied();
+        playAccessDenied();
 
-    showMessage("RETURN", "TIMEOUT", "SEE ADMIN");
-}
-    // Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
-    int cabinetReading = digitalRead(CABINET_SWITCH_PIN);
+        showMessage("RETURN", "TIMEOUT", "SEE ADMIN");
+    }
+        // Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
+        int cabinetReading = digitalRead(CABINET_SWITCH_PIN);
 
     if (cabinetReading != lastCabinetReading) {
         lastCabinetChange = millis();
@@ -1237,57 +1223,57 @@ if (returnUpdatePending &&
     }
 
     // Monitor the IR break beam return sensor
-int beamState = digitalRead(RETURN_BEAM_PIN);
+    int beamState = digitalRead(RETURN_BEAM_PIN);
 
-// Cancel return mode if the user becomes late
-if (sessionMode == 3 &&
-    activeBorrower >= 0 &&
-    users[activeBorrower].isLATE) {
+    // Cancel return mode if the user becomes late
+    if (sessionMode == 3 &&
+        activeBorrower >= 0 &&
+        users[activeBorrower].isLATE) {
 
-    sessionMode = 0;
-    returnItem = -1;
-    beamWasBroken = false;
+        sessionMode = 0;
+        returnItem = -1;
+        beamWasBroken = false;
 
-    playAccessDenied();
+        playAccessDenied();
 
-    showMessage("RETURN", "TOO LATE", "SEE ADMIN");
-}
+        showMessage("RETURN", "TOO LATE", "SEE ADMIN");
+    }
 
-// Only process returns during an authenticated return session
-if (sessionMode == 3 &&
-    activeBorrower >= 0 &&
-    returnItem >= 0 &&
-    !returnUpdatePending) {
+    // Only process returns during an authenticated return session
+    if (sessionMode == 3 &&
+        activeBorrower >= 0 &&
+        returnItem >= 0 &&
+        !returnUpdatePending) {
 
-    if (beamState != lastBeamState) {
+        if (beamState != lastBeamState) {
 
-        // Equipment has entered the return opening
-        if (beamState == LOW) {
+            // Equipment has entered the return opening
+            if (beamState == LOW) {
 
-            Serial.println("RETURN IN PROGRESS");
+                Serial.println("RETURN IN PROGRESS");
 
-            beamWasBroken = true;
-        }
+                beamWasBroken = true;
+            }
 
-        // Equipment has passed through the return opening
-        else if (beamWasBroken) {
+            // Equipment has passed through the return opening
+            else if (beamWasBroken) {
 
-            Serial.println("ITEM PASSED THROUGH BEAM");
+                Serial.println("ITEM PASSED THROUGH BEAM");
 
-            beamWasBroken = false;
+                beamWasBroken = false;
 
-            publishReturn();
+                publishReturn();
+            }
         }
     }
-}
-else {
+    else {
 
     // Ignore beam interruptions outside return mode
     beamWasBroken = false;
-}
+    }
 
-// Always track the current beam state
-lastBeamState = beamState;
+    // Always track the current beam state
+    lastBeamState = beamState;
 
    // Request saved users once after startup
    static unsigned long loopStartTime = millis();
@@ -1295,8 +1281,7 @@ lastBeamState = beamState;
    //if we are on time and ready to begin, lookup the user records
     if (!userRequestSent && Particle.connected() && millis() - loopStartTime >= 3000) {
         userRequestSent = true;
-
-        Serial.println("Requesting user records from Losant...");
+        //Serial.println("Requesting user records from Losant...");
         Particle.publish("it_users_request", "load");
     }
 
@@ -1326,10 +1311,10 @@ lastBeamState = beamState;
    
     //Clean up card ID text and present output based on current database for admin
     scanId.toUpperCase(); 
-    Serial.println("**************************");
+   /*Serial.println("**************************");
     Serial.print("Scanned UID: ");
     Serial.println(scanId);
-    Serial.println("**************************");
+    Serial.println("**************************");*/
 
     //begin search for user connected to the RFID card
     bool userFound = false;
@@ -1337,106 +1322,84 @@ lastBeamState = beamState;
     for (int i = 0; i < NUM_USERS; i++) {
         if (scanId == users[i].rfidUID) { //attempts to find RFIDS tag info in the database
             userFound = true;
-            
             //If this user is already logged in, log them out
             //If they have checked out an item, they must close the cabinet before logging out
             if (activeBorrower == i) {
-
-                if (checkoutConfirmed && (cabinetState == HIGH) ) {
-                    Serial.println("Close the cabinet before logging out.");
-
+                if (checkoutConfirmed && (cabinetState == HIGH) ) { //if a full checkout is complete, make sure the cabinet is closed before logging out
+                    //Serial.println("Close the cabinet before logging out.");
                     showMessage("CLOSE", "CABINET", "FIRST");
                     break;
                 }
-                
                 else if ( (!checkoutConfirmed) || (checkoutConfirmed && cabinetState == LOW) ) { //If the user has not checked out an item, or if they have and the cabinet is closed, log them out
-                    Serial.print("Goodbye!");
-                    
+                    //Serial.print("Goodbye!");
                     //Return to initial state for checkout system
                     activeBorrower = -1;
                     selectedObject = -1;
                     checkoutConfirmed = false;
                     itemStatus = 0;
-
                     sessionMode = 0;
                     returnItem = -1;
                     beamWasBroken = false;
 
                     showMessage("Goodbye!", "", "");
                     delay(3000);//wait 3 seconds to confirm user logout then return to main page. DO NOT allow any other commands during this time
-                    
                     showMessage("IT LOANS", "SCAN CARD", "");
-                    break;
+                    break; //break out of loop and start the process over again to wait for the next user to scan in
                 }
-                
             }
-
             if (activeBorrower != -1) { //If we are logged in as user x, but user y scans in... (-1 is the flag for NO CURRENT active user)
-                Serial.print("Station in use by: ");
-                Serial.println(users[activeBorrower].userID);
-
+                //Serial.print("Station in use by: ");
+                //Serial.println(users[activeBorrower].userID);
                 playAccessDenied();
                 showMessage("WRONG ACTIVE USER", "PLEASE", "LOG OUT FIRST"); //let user y know they must wait
                 break;
             }
-
             //testing output for identified users
             //prints test result of users history
-            Serial.print("User: ");
+           /* Serial.print("User: ");
             Serial.println(users[i].userID);
-
             Serial.print("Late Returns: ");
-            Serial.println(users[i].lateCOUNT);
+            Serial.println(users[i].lateCOUNT);*/
 
             //Check if the user is CURRENTLY flagged for a late return. If so, deny access and prompt them to speak to an admin
             //deprecated method of checking late returns, will be updated
             if (users[i].isLATE) {
-                Serial.println("ACCOUNT RESTRICTED");
-                Serial.println("ACCESS DENIED");
-                
+                //Serial.println("ACCOUNT RESTRICTED");
+                //Serial.println("ACCESS DENIED");
                 playAccessDenied();
                 showMessage(users[i].userID, "USER", "LATE!        Return your item!"); // extra space is workaround for small display screen
             }
-           
             else {//If no errors or outstanding late issues, allow the user to log in and proceed with checkout
-
-                Serial.println("ACCOUNT ACTIVE");
-                Serial.println("ACCESS GRANTED");
-
+                //Serial.println("ACCOUNT ACTIVE");
+                //Serial.println("ACCESS GRANTED");
+                
                 // Log in and prepare for the authenticated user            
                 activeBorrower = i;
                 selectedObject = -1;
                 checkoutConfirmed = false;
                 itemStatus = 0;
-
-                Serial.print("User logged in: ");
-                Serial.println(users[activeBorrower].userID);
-                
+                //Serial.print("User logged in: ");
+                //Serial.println(users[activeBorrower].userID);
                 playAccessGranted();
                 showMessage(users[i].userID, "ACCESS", "GRANTED");
-                delay(3000); //Confirm user status, and then prepare menu
-
-                requestActiveLoan();            
+                delay(3000); //Give system time to confirm user login before proceeding to the next step
+                requestActiveLoan();//Once we know the user is logged in, we can check their account for any active loans to determine what instructions they'll get       
             }
-
             // Check repeated late returns and "bad" users
             if (users[i].lateCOUNT >= 3 && users[i].isLATE) { 
-                Serial.println("USER FLAGGED");
-                Serial.println("Please speak to your admin!"); 
+                //Serial.println("USER FLAGGED");
+                //Serial.println("Please speak to your admin!"); 
                 showMessage("SPEAK TO", "ADMIN", "DENIED");//This will prompt user to request an override from admin. Admin will do this via Blynk
             }
-            break;
+            break; //once the system knows who the user is and what they should do, we can break out of the loop
         }
     }
-
     //if the card we read is not in the data base, then deny access entirely
     if (userFound == false) {
-        Serial.println("UNKNOWN CARD");
-        Serial.println("ACCESS DENIED");
-
+        //Serial.println("UNKNOWN CARD");
+        //Serial.println("ACCESS DENIED");
         playAccessDenied();
         showMessage("ERROR", "UNKNOWN CARD", "DENIED");
     }
-
     mfrc522.PICC_HaltA();//end the current card reading to prep for next user
 }
