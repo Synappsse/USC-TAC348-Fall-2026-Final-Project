@@ -1101,54 +1101,35 @@ void setup() {
 //
 //***********************************************************************************************************/
 void loop() {
-    //starts communication with the Blynk app
-    Blynk.run();
+    Blynk.run();//starts communication with the Blynk app
+    checkLoanTimers(); // Monitor all active equipment loans
 
-    // Monitor all active equipment loans
-    checkLoanTimers();
-
-    // Check whether Losant responded to the loan lookup
-    if (sessionMode == 1 && millis() - loanLookupStartedAt >= LOAN_LOOKUP_TIMEOUT) {
+    if (sessionMode == 1 && millis() - loanLookupStartedAt >= LOAN_LOOKUP_TIMEOUT) { // Check whether Losant responded to the loan lookup
         sessionMode = 0;
         //Serial.println("Loan lookup timed out!");
         playAccessDenied();
         showMessage("LOOKUP", "TIMEOUT", "SCAN OUT");
     }
 
-    // Check whether Losant responded in time
+    // Checkout response timeout
     if (checkoutUpdatePending && millis() - checkoutUpdateStartedAt >= CHECKOUT_UPDATE_TIMEOUT) {
         checkoutUpdatePending = false;
         checkoutUpdateFailed = true;
-        //Serial.println("Checkout update timed out!");
-        playAccessDenied();
-        showMessage("CLOUD", "TIMEOUT", "SEE ADMIN");
     }
 
-    if (itemStatus == 1 &&
-        millis() - itemCheckStartedAt > 15000) {
-
+    // Item lookup timeout
+    if (itemStatus == 1 && millis() - itemCheckStartedAt > 15000) {
         itemStatus = 0;
-        playAccessDenied();
-        showMessage("LOOKUP", "TIMEOUT", "TRY AGAIN");
+        showCheckoutMenu();
     }
 
-        // Check whether Losant responded to the return request
-    if (returnUpdatePending &&
-        millis() - returnUpdateStartedAt >=
-        RETURN_UPDATE_TIMEOUT) {
-
+    // Return response timeout
+    if (returnUpdatePending && millis() - returnUpdateStartedAt >= RETURN_UPDATE_TIMEOUT) {
         returnUpdatePending = false;
         sessionMode = 6;
-
-        Serial.println("Return update timed out!");
-
-        playAccessDenied();
-
-        showMessage("RETURN", "TIMEOUT", "SEE ADMIN");
     }
-        // Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
-        int cabinetReading = digitalRead(CABINET_SWITCH_PIN);
-
+    
+    int cabinetReading = digitalRead(CABINET_SWITCH_PIN);// Read the magnetic cabinet switch to confirm whether it is open or closed. This is to ensure the user closes the cabinet after taking their item
     if (cabinetReading != lastCabinetReading) {
         lastCabinetChange = millis();
     }
