@@ -1,4 +1,3 @@
-
 //***********************************************************************************************************/
 //
 //
@@ -120,12 +119,12 @@ bool lateRecorded[3] = {false, false, false};
 //Our device often needs to know what mode it is currently in. This variable keeps track of that
 int sessionMode = 0;
 // 0 = No mode selected
-// 1 = Checking active loans
-// 2 = Checkout mode
-// 3 = Return mode
-// 4 = Transaction complete
-// 5 = Saving return to Losant
-// 6 = Return failed, see admin
+// 1 = Checking active loans (Happens when a user scans their card and the system checks to see if they have an active loan)
+// 2 = Checkout mode (Happens when a user scans in, and does not have an active loan)
+// 3 = Return mode (Happens when a user scans in, and does have an active loan)
+// 4 = Transaction complete (Happens when a user just checked out an item and is waiting to scan out)
+// 5 = Saving return to Losant (Happens when a return is processed locally and the system is waiting for confirmation from Losant that the return was saved)
+// 6 = Return failed, see admin (Happens when a user tries to return an item that is not in the system or does not belong to them)
 
 
 int returnItem = -1; // -1 means no item is expected for return
@@ -320,9 +319,7 @@ void requestActiveLoan() {
     doc["userID"] = users[activeBorrower].userID;
     String payload;
     serializeJson(doc, payload);
-
     showMessage("CHECKING", "YOUR LOANS", "WAIT...");
-
     // Send request to Losant
     if (!Particle.connected() || !Particle.publish("it_loan_lookup", payload)) {
         sessionMode = 0;
@@ -757,7 +754,6 @@ Purpose: Sends the returned equipment and borrower information to Losant
 after a valid return
 ****************************************************************************/
 void publishReturn() {
-
     // Verify that we are expecting a return
     if (sessionMode != 3 ||
         returnUpdatePending ||
@@ -771,78 +767,60 @@ void publishReturn() {
 
     // Prevent late users from returning equipment
     if (users[activeBorrower].isLATE) {
-
         sessionMode = 0;
-
         playAccessDenied();
         showMessage("ACCOUNT", "RESTRICTED", "SEE ADMIN");
-
         return;
     }
 
     // Verify the local loan belongs to this borrower
-    if (!loanActive[returnItem] ||
-        loanBorrower[returnItem] != activeBorrower) {
-
-        sessionMode = 6;
-
-        Serial.println("INVALID LOCAL LOAN");
-
+    if (!loanActive[returnItem] || loanBorrower[returnItem] != activeBorrower) {
+        //sessionMode = 6;
+        //Serial.println("INVALID LOCAL LOAN");
         playAccessDenied();
         showMessage("LOAN ERROR", "SEE ADMIN", "");
-
         return;
     }
 
     // Verify the loan has not expired
-    if (lateRecorded[returnItem] ||
-        millis() - loanStartedAt[returnItem] >= LOAN_DURATION) {
-
+    if (lateRecorded[returnItem] || millis() - loanStartedAt[returnItem] >= LOAN_DURATION) {
         checkLoanTimers();
-
         sessionMode = 0;
-
         playAccessDenied();
         showMessage("RETURN", "TOO LATE", "SEE ADMIN");
-
         return;
     }
 
     // Prepare the return information
     JsonDocument doc;
-
     doc["itemID"] = ITEM_IDS[returnItem];
     doc["userID"] = users[activeBorrower].userID;
 
     String payload;
     serializeJson(doc, payload);
+    loanActive[returnItem] = false; // Stop the loan timer immediately after physical return
 
-    // Stop the loan timer immediately after physical return
-    loanActive[returnItem] = false;
 
     // Prepare to receive confirmation from Losant
     sessionMode = 5;
     returnUpdatePending = true;
     returnUpdateStartedAt = millis();
 
+    /*
     Serial.println("**************************");
     Serial.println("PHYSICAL RETURN DETECTED");
     Serial.println("LOAN TIMER STOPPED");
     Serial.println("Sending return to Losant...");
     Serial.println(payload);
-    Serial.println("**************************");
+    Serial.println("**************************");*/
 
     showMessage("SAVING", "RETURN", "WAIT...");
-
     // Publish return information
     if (!Particle.connected() ||
         !Particle.publish("it_return_item", payload)) {
-
         returnUpdatePending = false;
         sessionMode = 6;
-
-        Serial.println("Return publish failed!");
-
+        //Serial.println("Return publish failed!");
         playAccessDenied();
         showMessage("RETURN", "FAILED", "SEE ADMIN");
     }
@@ -864,7 +842,7 @@ void onReturnUpdate(const char *event, const char *data) {
         return;
     }
 
-    Serial.print("Return response: ");
+    //Serial.print("Return response: ");
     Serial.println(data ? data : "NULL");
 
     JsonDocument doc;
