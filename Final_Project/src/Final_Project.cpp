@@ -469,36 +469,26 @@ void onCheckoutUpdate(const char *event, const char *data) {
     if (!checkoutUpdatePending) {
         return;
     }
-
-    Serial.print("Checkout response: ");
-    Serial.println(data ? data : "NULL");
-
+    //Serial.print("Checkout response: ");
+    //Serial.println(data ? data : "NULL");
     JsonDocument doc;
 
     // Verify that Losant successfully updated our database
-    if (data == NULL ||
-        deserializeJson(doc, data) ||
-        !doc["success"].is<bool>() ||
-        !doc["success"].as<bool>()) {
-
+    if (data == NULL || deserializeJson(doc, data) || !doc["success"].is<bool>() || !doc["success"].as<bool>()) {
         checkoutUpdatePending = false;
         checkoutUpdateFailed = true;
 
-        Serial.println("Checkout update failed!");
-
+        //Serial.println("Checkout update failed!");
         playAccessDenied();
         showMessage("CHECKOUT", "FAILED", "SEE ADMIN");
-
         return;
     }
 
-    Serial.println("CHECKOUT SUCCESSFUL!");
-
+    /*Serial.println("CHECKOUT SUCCESSFUL!");
     Serial.print("Item: ");
     Serial.println(ITEM_IDS[selectedObject]);
-
     Serial.print("Borrower: ");
-    Serial.println(users[activeBorrower].userID);
+    Serial.println(users[activeBorrower].userID);*/
 
     // Start the timer for the borrowed item
     startLoan(selectedObject, activeBorrower);
@@ -641,7 +631,6 @@ BLYNK_WRITE(V1) {
         }
     }
 }
-
 
 /*****************************************************************************
 Item: Speaker functions
@@ -795,7 +784,6 @@ void publishReturn() {
     JsonDocument doc;
     doc["itemID"] = ITEM_IDS[returnItem];
     doc["userID"] = users[activeBorrower].userID;
-
     String payload;
     serializeJson(doc, payload);
     loanActive[returnItem] = false; // Stop the loan timer immediately after physical return
@@ -833,37 +821,25 @@ and resets the associated loan information.
 ****************************************************************************/
 void onReturnUpdate(const char *event, const char *data) {
 
-    // Ignore unexpected responses
-    if (!returnUpdatePending ||
-        sessionMode != 5 ||
-        returnItem < 0 ||
-        returnItem >= 3) {
-
+    if (!returnUpdatePending || sessionMode != 5 || returnItem < 0 || returnItem >= 3) {// Ignore unexpected responses
         return;
     }
 
     //Serial.print("Return response: ");
-    Serial.println(data ? data : "NULL");
-
+    //Serial.println(data ? data : "NULL");
     JsonDocument doc;
 
     // Verify that Losant successfully processed the return
-    if (data == NULL ||
-        deserializeJson(doc, data) ||
-        !doc["success"].is<bool>() ||
-        !doc["success"].as<bool>()) {
-
+    if (data == NULL || deserializeJson(doc, data) || !doc["success"].is<bool>() || !doc["success"].as<bool>()) {
         returnUpdatePending = false;
         sessionMode = 6;
-
-        Serial.println("RETURN UPDATE FAILED!");
+        //Serial.println("RETURN UPDATE FAILED!");
 
         playAccessDenied();
         showMessage("RETURN", "FAILED", "SEE ADMIN");
-
         return;
     }
-
+    /*
     Serial.println("**************************");
     Serial.println("RETURN SUCCESSFUL!");
 
@@ -873,7 +849,7 @@ void onReturnUpdate(const char *event, const char *data) {
     Serial.print("Returned by: ");
     Serial.println(users[activeBorrower].userID);
 
-    Serial.println("**************************");
+    Serial.println("**************************");*/
 
     // Reset all loan information for this item
     loanActive[returnItem] = false;
@@ -885,20 +861,11 @@ void onReturnUpdate(const char *event, const char *data) {
     returnUpdatePending = false;
     returnItem = -1;
     beamWasBroken = false;
-
-    // Require user to log out
-    sessionMode = 4;
-
+    sessionMode = 4;// Require user to log out
     playAccessGranted();
-
     showMessage("RETURN", "COMPLETE", "SCAN OUT");
 }
 
-/****************************************************************************
-Item: Webhook Response Router
-Purpose: Routes Particle webhook responses to their appropriate functions
-while reducing the number of required subscriptions.
-****************************************************************************/
 /****************************************************************************
 Item: Webhook Response Router
 Purpose: Routes Particle webhook responses to their appropriate functions
@@ -941,65 +908,40 @@ void onWebhookResponse(const char *event, const char *data) {
 //***********************************************************************************************************/
 void setup() {
     Serial.begin(9600); 
-
     pinMode(SPEAKER_PIN, OUTPUT); //set the speaker pin to output so we can play sounds
 
     // Initialize the return sensor
     pinMode(RETURN_BEAM_PIN, INPUT);
     lastBeamState = digitalRead(RETURN_BEAM_PIN);
-
-    Serial.println("Return sensor initialized!"); 
+    //Serial.println("Return sensor initialized!"); 
 
     //Initialize the buttons
     for (int i = 0; i < 3; i++) {
     pinMode(BUTTON_PINS[i], INPUT);
-}
+    }
 
     //Initialize the magnetic switch
-    pinMode(CABINET_SWITCH_PIN, INPUT_PULLUP); //using a pullup resistor because I forgot to use a physical one 
-
+    pinMode(CABINET_SWITCH_PIN, INPUT_PULLUP); //using a pullup resistor because I forgot to use a physical one
     cabinetState = digitalRead(CABINET_SWITCH_PIN);
     lastCabinetReading = cabinetState;
-
-    //Initialize the RFID scanner
-    mfrc522.setSPIConfig();
+    mfrc522.setSPIConfig();//Initialize the RFID scanner
     mfrc522.PCD_Init();
-
-    // Initialize the OLED screen
-    oled.begin();
+    oled.begin();// Initialize the OLED screen
     oled.clear(ALL);
     oled.clear(PAGE);
-
     // Display the startup message
     showMessage("IT LOANS", "SCAN CARD", "");
-
     // Connect to Blynk for admin controls
     delay(5000); //We are using delay to prevent ANY action/commands being taken during any important processes
-
     // Subscribe to user and equipment lookups
-    Particle.subscribe(
-        "hook-response/it_users_request",
-        onUserLookup
-    );
-
-    Particle.subscribe(
-        "hook-response/it_item_check",
-        onItemCheck
-    );
-
-    // Subscribe to all device-specific webhook responses
-    bool routerSubscribed = Particle.subscribe(
-        System.deviceID() + "/hook-response/",
-        onWebhookResponse
-    );
-
-    Serial.print("Webhook router subscription: ");
-    Serial.println(routerSubscribed ? "SUCCESS" : "FAILED");
-
-
-    Serial.println("Connecting to Blynk...");
+    Particle.subscribe("hook-response/it_users_request",onUserLookup);
+    Particle.subscribe("hook-response/it_item_check",onItemCheck);
+    bool routerSubscribed = Particle.subscribe(System.deviceID() + "/hook-response/",onWebhookResponse);
+    //Serial.print("Webhook router subscription: ");
+    //Serial.println(routerSubscribed ? "SUCCESS" : "FAILED");
+    //Serial.println("Connecting to Blynk...");
     Blynk.begin(BLYNK_AUTH_TOKEN);
-    Serial.println("Blynk connection finished!");
+    //Serial.println("Blynk connection finished!");
 }
 
 //***********************************************************************************************************/
@@ -1045,28 +987,21 @@ void loop() {
 
     // Only process a stable reading
     if (millis() - lastCabinetChange >= CABINET_DEBOUNCE) {
-
         if (cabinetReading != cabinetState) {
             cabinetState = cabinetReading;
-
-            if (checkoutConfirmed) {
-                if (cabinetState == HIGH) {
+            if (checkoutConfirmed) {//if a checkout occured
+                if (cabinetState == HIGH) { //if the cabinet is open, set the flag to true
                     cabinetWasOpened = true;
-                    Serial.println("CABINET OPENED");
+                    //Serial.println("CABINET OPENED");
                 }
 
                 // Cabinet was opened, and is now closed
                 else if (cabinetWasOpened) {
-
-                    Serial.println("CABINET CLOSED");
-
+                    //Serial.println("CABINET CLOSED");
                     if (cabinetWarningOn) {
                         noTone(SPEAKER_PIN);
                         cabinetWarningOn = false;
                     }
-
-                    // Temporarily assume item removal after
-                    // the cabinet is opened and closed.
 
                     if (!checkoutUpdatePending && !checkoutUpdateFailed) {
                         publishCheckout();
@@ -1080,11 +1015,8 @@ void loop() {
 
     // Start warning if the cabinet remains open
     // for 10 seconds after checkout confirmation
-    if (checkoutConfirmed &&
-        cabinetState == HIGH &&
-        millis() - checkoutStartedAt >= CABINET_WARNING_TIME && !cabinetWarningOn) {
+    if (checkoutConfirmed && cabinetState == HIGH && millis() - checkoutStartedAt >= CABINET_WARNING_TIME && !cabinetWarningOn) {
         cabinetWarningOn = true;
-
         //Serial.println("WARNING: CLOSE THE CABINET!");
         tone(SPEAKER_PIN, 1100);
         showMessage("PLEASE", "CLOSE", "CABINET");
